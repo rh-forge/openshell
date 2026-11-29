@@ -14,14 +14,27 @@
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
+ARG RUST_VERSION=1.95.0
+
 FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:25a147defd01e19674714f55d17538c8dbe55d8c305fa157ecc3f9c8977b05b6 AS builder
 
+ARG RUST_VERSION
+ARG TARGETARCH
+
 RUN dnf install -y --nodocs --setopt=install_weak_deps=0 \
-        rust cargo \
-        gcc gcc-c++ make cmake \
+        gcc gcc-c++ make cmake xz \
         openssl-devel git-core clang-devel \
         gcc-toolset-14 gcc-toolset-14-gcc-c++ \
     && dnf clean all
+
+# Rust from the prefetched upstream toolchain (deploy/konflux/gateway/
+# generic-fetcher.yaml), pinned to rust-toolchain.toml: v0.1.10 needs rustc
+# >= 1.94, newer than the UBI rust RPM this lockfile pins.
+RUN RUST_ARCH=$(case "${TARGETARCH}" in amd64) echo x86_64;; arm64) echo aarch64;; *) echo "${TARGETARCH}";; esac) && \
+    mkdir -p /tmp/rust-toolchain && \
+    tar xJf /cachi2/output/deps/generic/rust-${RUST_VERSION}-${RUST_ARCH}-unknown-linux-gnu.tar.xz -C /tmp/rust-toolchain --strip-components=1 && \
+    /tmp/rust-toolchain/install.sh --prefix=/usr/local && \
+    rm -rf /tmp/rust-toolchain
 
 # gcc-toolset-14 provides C++20 <format> header required by bundled Z3.
 # Same pattern as ~/git/builder (AIPCC-10154).
@@ -33,6 +46,9 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo/ .cargo/
 COPY crates/ crates/
+# v0.1.10 workspace member (Cargo.toml [workspace] members); cargo loads every
+# member's manifest even when building one package.
+COPY tests/policy-conformance/ tests/policy-conformance/
 COPY proto/ proto/
 COPY providers/ providers/
 

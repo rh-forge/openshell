@@ -15,7 +15,7 @@
 #
 # Local build:  ./deploy/konflux/build-local.sh cli
 
-ARG RUST_VERSION=1.92.0
+ARG RUST_VERSION=1.95.0
 
 # ---------------------------------------------------------------------------
 # Build stage: compile CLI (fully-static glibc binary)
@@ -47,6 +47,9 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo/ .cargo/
 COPY crates/ crates/
+# v0.1.10 workspace member (Cargo.toml [workspace] members); cargo loads every
+# member's manifest even when building one package.
+COPY tests/policy-conformance/ tests/policy-conformance/
 COPY proto/ proto/
 COPY providers/ providers/
 

@@ -25,6 +25,7 @@ packages:
   # Build stage: Rust toolchain
   - rust
   - cargo
+  - xz
   # Build stage: C/C++ toolchain
   - gcc
   - gcc-c++
