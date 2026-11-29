@@ -9,6 +9,7 @@
 # Usage:
 #   ./deploy/konflux/build-local.sh gateway
 #   ./deploy/konflux/build-local.sh supervisor
+#   ./deploy/konflux/build-local.sh sandbox
 #   ./deploy/konflux/build-local.sh all
 #
 # Override architecture (default: host arch via uname -m):
@@ -48,6 +49,10 @@ build_image() {
         supervisor)
             dockerfile="deploy/docker/Dockerfile.konflux.supervisor"
             konfig_dir="deploy/konflux/supervisor"
+            ;;
+        sandbox)
+            dockerfile="deploy/docker/Dockerfile.konflux.sandbox"
+            konfig_dir="deploy/konflux/sandbox"
             ;;
         cli)
             dockerfile="deploy/docker/Dockerfile.konflux.cli"

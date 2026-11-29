@@ -3,17 +3,17 @@
 
 name: publish-odh-images
 
-# rh-forge build of the ODH OpenShell images (gateway, supervisor, cli) from
+# rh-forge build of the ODH OpenShell images (gateway, supervisor, sandbox, cli) from
 # the GitHub Actions ports of the Konflux Dockerfiles
 # (deploy/docker/Dockerfile.gha.*), pushed to
-# ghcr.io/rh-forge/odh-openshell-{gateway,supervisor,cli}.
+# ghcr.io/rh-forge/odh-openshell-{gateway,supervisor,sandbox,cli}.
 #
 # Triggers:
 #   * push of a tag matching v*-forge.*  (e.g. v0.0.116-rhaiv.0-forge.1)
 #   * workflow_dispatch with `version` (tag-shaped string stamped into the
 #     binaries and used as the image tag) and optional `ref` to build from.
 # No branch-push builds and never a `latest` tag: consumers pin the version
-# tag or sha-<commit>. All three binaries report the same version string.
+# tag or sha-<commit>. All four binaries report the same version string.
 
 on:
   push:
@@ -91,6 +91,8 @@ jobs:
             image: odh-openshell-gateway
           - component: supervisor
             image: odh-openshell-supervisor
+          - component: sandbox
+            image: odh-openshell-sandbox
           - component: cli
             image: odh-openshell-cli
     steps:
@@ -172,13 +174,15 @@ jobs:
           declare -A BIN=(
             [odh-openshell-gateway]=/usr/local/bin/openshell-gateway
             [odh-openshell-supervisor]=/openshell-supervisor
+            [odh-openshell-sandbox]=/openshell-sandbox
             [odh-openshell-cli]=/usr/local/bin/openshell
           )
-          # The supervisor is injected into arbitrary containers and the CLI is
-          # copied onto hosts; both must be fully static. The gateway links glibc.
-          declare -A STATIC=( [odh-openshell-supervisor]=1 [odh-openshell-cli]=1 )
+          # The supervisor and the sandbox runtime run in arbitrary containers and
+          # the CLI is copied onto hosts; all must be fully static. The gateway
+          # links glibc.
+          declare -A STATIC=( [odh-openshell-supervisor]=1 [odh-openshell-sandbox]=1 [odh-openshell-cli]=1 )
           fail=0
-          for img in odh-openshell-gateway odh-openshell-supervisor odh-openshell-cli; do
+          for img in odh-openshell-gateway odh-openshell-supervisor odh-openshell-sandbox odh-openshell-cli; do
             ref="${IMAGE_PREFIX}/${img}:${version}"
             docker pull --platform linux/amd64 "$ref"
             plat="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")"

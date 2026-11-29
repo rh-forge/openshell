@@ -1,0 +1,17 @@
+# Generic fetcher artifacts for Dockerfile.konflux.sandbox
+# These are prefetched by Hermeto and mounted at /cachi2/deps/generic/
+# Include in prefetch-input alongside cargo and rpm types.
+#
+# To update hashes: curl -sL <url> | sha256sum
+metadata:
+  version: "1.0"
+artifacts:
+  # Rust toolchain x86_64
+  - download_url: https://static.rust-lang.org/dist/rust-1.92.0-x86_64-unknown-linux-gnu.tar.xz
+    checksum: "sha256:d2ccef59dd9f7439f2c694948069f789a044dc1addcc0803613232af8f88ee0c"
+    filename: rust-1.92.0-x86_64-unknown-linux-gnu.tar.xz
+
+  # Rust toolchain aarch64
+  - download_url: https://static.rust-lang.org/dist/rust-1.92.0-aarch64-unknown-linux-gnu.tar.xz
+    checksum: "sha256:3e383f8b4fca710d0600d0c1de97b78281672be2cda6575ecbe1c183a12e3822"
+    filename: rust-1.92.0-aarch64-unknown-linux-gnu.tar.xz
