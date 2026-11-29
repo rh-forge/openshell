@@ -71,11 +71,11 @@ RUN . /tmp/build-env && \
     RUSTFLAGS="-C target-feature=+crt-static" \
     cargo build --release \
         --target "${RUST_TARGET}" \
-        --package openshell-sandbox \
+        --package openshell-supervisor \
         --no-default-features \
         --features defaults-without-telemetry && \
     mkdir -p /build/output && \
-    cp /build/target/${RUST_TARGET}/release/openshell-sandbox /build/output/
+    cp /build/target/${RUST_TARGET}/release/openshell-supervisor /build/output/
 
 # ---------------------------------------------------------------------------
 # Runtime
@@ -92,7 +92,7 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
     && microdnf clean all
 
 # Copy the fully-static binary produced by the builder stage.
-COPY --from=builder --chmod=0555 /build/output/openshell-sandbox /openshell-sandbox
+COPY --from=builder --chmod=0555 /build/output/openshell-supervisor /openshell-supervisor
 
 LABEL com.redhat.component="odh-openshell-supervisor-container" \
       description="Statically linked (glibc) sandbox supervisor for OpenShell, injected into arbitrary user containers" \
@@ -104,4 +104,4 @@ LABEL com.redhat.component="odh-openshell-supervisor-container" \
       io.k8s.description="odh-openshell-supervisor" \
       com.redhat.license_terms="https://www.redhat.com/licenses/Red_Hat_Standard_EULA_20191108.pdf"
 
-ENTRYPOINT ["/openshell-sandbox"]
+ENTRYPOINT ["/openshell-supervisor"]

@@ -99,7 +99,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry,id=odh-openshell-gateway-reg
     cargo build --release --locked \
         --package openshell-gateway \
         --no-default-features \
-        --features defaults-without-telemetry,bundled-z3 \
+        --features defaults-without-telemetry,vendored-z3 \
     && mkdir -p /build/output \
     && cp /build/target/release/openshell-gateway /build/output/
 

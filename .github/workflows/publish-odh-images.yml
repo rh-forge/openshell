@@ -171,7 +171,7 @@ jobs:
           expected="${version#v}"
           declare -A BIN=(
             [odh-openshell-gateway]=/usr/local/bin/openshell-gateway
-            [odh-openshell-supervisor]=/openshell-sandbox
+            [odh-openshell-supervisor]=/openshell-supervisor
             [odh-openshell-cli]=/usr/local/bin/openshell
           )
           # The supervisor is injected into arbitrary containers and the CLI is

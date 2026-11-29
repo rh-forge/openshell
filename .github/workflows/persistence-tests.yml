@@ -40,4 +40,4 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p openshell-server --features test-support,bundled-z3 persistence -- --nocapture 2>&1 | tail -n 200
+          cargo test -p openshell-server --features test-support,vendored-z3 persistence -- --nocapture 2>&1 | tail -n 200
