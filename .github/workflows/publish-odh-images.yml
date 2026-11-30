@@ -177,10 +177,11 @@ jobs:
             [odh-openshell-sandbox]=/openshell-sandbox
             [odh-openshell-cli]=/usr/local/bin/openshell
           )
-          # The supervisor and the sandbox runtime run in arbitrary containers and
-          # the CLI is copied onto hosts; all must be fully static. The gateway
-          # links glibc.
-          declare -A STATIC=( [odh-openshell-supervisor]=1 [odh-openshell-sandbox]=1 [odh-openshell-cli]=1 )
+          # Forge builds every binary as a glibc executable dynamically linked
+          # against the platform OpenSSL (no AWS-LC, no bundled/static OpenSSL).
+          # The sandbox runtime resolves these libraries from the workload image
+          # it is mounted into (see crates/openshell-crypto/CRYPTO.md). The
+          # `--version` run below proves the libraries resolve inside each image.
           fail=0
           for img in odh-openshell-gateway odh-openshell-supervisor odh-openshell-sandbox odh-openshell-cli; do
             ref="${IMAGE_PREFIX}/${img}:${version}"
@@ -203,8 +204,22 @@ jobs:
             test -x "./$img.bin" || { echo "::error::$img: extracted binary not executable"; fail=1; }
             info="$(file -b "./$img.bin")"; echo "$img: $info"
             echo "$info" | grep -q 'x86-64' || { echo "::error::$img: not x86-64"; fail=1; }
-            if [ -n "${STATIC[$img]:-}" ]; then
-              echo "$info" | grep -Eq 'static(ally|-pie) linked' || { echo "::error::$img: not statically linked"; fail=1; }
+            echo "$info" | grep -q 'dynamically linked' || { echo "::error::$img: not dynamically linked"; fail=1; }
+            echo "$info" | grep -q 'interpreter /lib64/ld-linux-x86-64.so.2' || { echo "::error::$img: interpreter is not /lib64/ld-linux-x86-64.so.2"; fail=1; }
+            needed="$(readelf -d "./$img.bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+            echo "$img: NEEDED $(echo $needed)"
+            for lib in libc.so.6 libssl.so.3 libcrypto.so.3; do
+              echo "$needed" | grep -qx "$lib" || { echo "::error::$img: does not link $lib"; fail=1; }
+            done
+            # AWS-LC must not be linked in (symbols carry an aws_lc_<ver>_ prefix;
+            # the crate paths survive in panic locations even in stripped builds).
+            if grep -aEq 'aws_lc_[0-9]+_[0-9]+_[0-9]+_|aws-lc-(rs|sys)-[0-9]' "./$img.bin"; then
+              echo "::error::$img: contains AWS-LC"; fail=1
+            fi
+            # Static OpenSSL leaves its version banner in the binary; the system
+            # build only references libssl.so.3.
+            if grep -aq 'OpenSSL 3\.[0-9]*\.[0-9]* ' "./$img.bin"; then
+              echo "::error::$img: contains a static OpenSSL"; fail=1
             fi
           done
           exit $fail
