@@ -1813,8 +1813,17 @@ fn run_boundary(_bootstrap: &Path, _log_level: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    openshell_crypto::install_openssl_process_defaults()
-        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))?;
+    // Forge: this binary is dynamically linked against the system OpenSSL and
+    // resolves libssl.so.3/libcrypto.so.3 from the workload image it is
+    // mounted into. A workload without glibc >= 2.34 and OpenSSL 3 never
+    // reaches this point: the dynamic loader exits with "error while loading
+    // shared libraries: libssl.so.3" (see openshell-crypto/CRYPTO.md).
+    openshell_crypto::install_openssl_process_defaults().map_err(|error| {
+        miette::miette!(
+            "failed to initialize the workload's system OpenSSL: {error} \
+             (the sandbox runtime requires a glibc + OpenSSL 3 workload image)"
+        )
+    })?;
     let raw_args = std::env::args().collect::<Vec<_>>();
     if raw_args.get(1).map(String::as_str) == Some(COPY_SELF_SUBCOMMAND) {
         let dest = raw_args.get(2).ok_or_else(|| {

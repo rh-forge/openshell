@@ -6,10 +6,21 @@
 # Sandbox runtime image for GitHub Actions (rh-forge build of the ODH Konflux image).
 #
 # Derived from Dockerfile.gha.supervisor for v0.1.10. The sandbox runtime
-# binary is mounted read-only into each sandbox workload container,
-# so it MUST be a fully-static binary: glibc with `-C target-feature=+crt-static`
-# and Red Hat's glibc-static package, plus a static OpenSSL built from the
-# pinned upstream release (no AWS-LC). Differences from the Konflux file: the
+# binary is mounted read-only into each sandbox workload container and runs
+# there, resolving its shared libraries from the WORKLOAD image.
+#
+# FORGE DEVIATION FROM UPSTREAM -- WORKLOAD BASE REQUIREMENT:
+# upstream ships a fully-static runtime for arbitrary workload images. This
+# fork links it DYNAMICALLY against the platform OpenSSL (like the gateway
+# and supervisor; no AWS-LC, no bundled OpenSSL), so every workload image
+# MUST provide glibc >= 2.34 (plus libgcc_s.so.1) and OpenSSL 3
+# (libssl.so.3/libcrypto.so.3, >= 3.5) in the default library path. Forge workloads (Project Hummingbird /
+# UBI 9 bases) do. Otherwise the runtime fails before main with
+# "error while loading shared libraries: libssl.so.3: cannot open shared
+# object file" (or "version `GLIBC_2.34' not found"). See
+# crates/openshell-crypto/CRYPTO.md and deploy/docker/README-forge.md.
+#
+# Differences from the Konflux file: the
 # Rust toolchain tarball is downloaded from the URL/sha256 pinned in
 # deploy/konflux/sandbox/generic-fetcher.yaml instead of the Hermeto
 # prefetch directory, cargo registry/target live in BuildKit cache mounts, and
@@ -30,45 +41,13 @@ FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:25a147defd01e19674714f55d175
 ARG RUST_VERSION
 ARG TARGETARCH
 # sha256 of rust-${RUST_VERSION}-<triple>.tar.xz (deploy/konflux/sandbox/generic-fetcher.yaml)
-# OpenSSL source tarball: same URL/sha256 as deploy/konflux/sandbox/generic-fetcher.yaml.
-ARG OPENSSL_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 ARG RUST_SHA256_X86_64=2e0338f18ecbaa4a0f631b9e80e8b8e26bb6fe77dd5454fba8a70cf96c1e84a1
 ARG RUST_SHA256_AARCH64=094c9c36531911c5cc7dd6ab2d3069ab8dcd744d6239b0bda1387b243dfc391e
 
 RUN dnf install -y --nodocs --setopt=install_weak_deps=0 \
         gcc gcc-c++ make cmake \
-        glibc-static \
-        git-core xz \
-        perl-interpreter perl-FindBin perl-IPC-Cmd perl-File-Compare \
-        perl-File-Copy perl-lib perl-Time-Piece \
+        openssl-devel pkgconf-pkg-config git-core xz \
     && dnf clean all
-
-# Static OpenSSL. RHEL/UBI ship no libssl.a/libcrypto.a, so the static
-# libraries are built here from the upstream release that matches the UBI
-# openssl-libs version (3.5.9; keep in step with the rpms.lock.yaml carry).
-# `no-module` builds the default/legacy providers in; the FIPS provider is a
-# loadable module and is therefore not available to this binary.
-# `--openssldir` points at a path that does not exist in workload images, so
-# a workload's own openssl.cnf (which may carry distro-specific directives)
-# is never loaded by the sandbox runtime.
-ARG OPENSSL_VERSION=3.5.9
-RUN curl -fsSL --retry 3 -o /tmp/openssl-${OPENSSL_VERSION}.tar.gz \
-        "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
-    && echo "${OPENSSL_SHA256}  /tmp/openssl-${OPENSSL_VERSION}.tar.gz" | sha256sum -c - \
-    && mkdir -p /tmp/openssl-src \
-    && tar xzf /tmp/openssl-${OPENSSL_VERSION}.tar.gz -C /tmp/openssl-src --strip-components=1 \
-    && rm -f /tmp/openssl-${OPENSSL_VERSION}.tar.gz \
-    && cd /tmp/openssl-src \
-    && ./Configure no-shared no-module no-tests no-docs \
-        --prefix=/opt/openssl-static --libdir=lib \
-        --openssldir=/opt/openshell/openssl \
-    && make -j"$(nproc)" build_libs \
-    && make install_dev \
-    && cd / && rm -rf /tmp/openssl-src
-
-ENV OPENSSL_DIR=/opt/openssl-static \
-    OPENSSL_STATIC=1 \
-    OPENSSL_NO_VENDOR=1
 
 # Install the Rust toolchain (GNU target) and record the target triple. The
 # GNU rust-std shipped with the toolchain is reused; no musl std is needed.
@@ -91,7 +70,7 @@ RUN RUST_ARCH=$(case "${TARGETARCH}" in amd64) echo x86_64;; arm64) echo aarch64
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 # ---------------------------------------------------------------------------
-# Build stage: compile the sandbox runtime (fully-static glibc binary)
+# Build stage: compile the sandbox runtime (glibc, system OpenSSL)
 # ---------------------------------------------------------------------------
 FROM toolchain AS builder
 
@@ -108,9 +87,6 @@ COPY proto/ proto/
 # pass the git tag with the leading "v" stripped. Empty otherwise.
 ARG OPENSHELL_VERSION=""
 
-# `-C target-feature=+crt-static` links glibc statically, producing a
-# fully-static (static-PIE) binary with no runtime libc dependency.
-#
 # openshell-sandbox has no telemetry or CA-root features of its own: it
 # depends on openshell-core with default features off, so a plain build
 # already leaves telemetry out.
@@ -119,7 +95,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry,id=odh-openshell-sandbox-reg
     . /tmp/build-env && \
     VER="${OPENSHELL_VERSION#v}" && \
     if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi && \
-    RUSTFLAGS="-C target-feature=+crt-static" \
+    OPENSSL_NO_VENDOR=1 \
     cargo build --release --locked \
         --target "${RUST_TARGET}" \
         --package openshell-sandbox && \
@@ -136,14 +112,16 @@ RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 \
         iptables-nft \
         iproute \
         util-linux-core \
+        openssl-libs \
     && microdnf clean all
 
-# Copy the fully-static binary produced by the builder stage.
+# openssl-libs: the binary also runs from this image itself (`copy-self` in
+# the Kubernetes init container, `--version`).
 COPY --from=builder --chmod=0555 /build/output/openshell-sandbox /openshell-sandbox
 
 LABEL com.redhat.component="odh-openshell-sandbox-container" \
-      description="Statically linked (glibc) OpenShell sandbox runtime (/openshell-sandbox), mounted read-only into each sandbox workload container" \
-      summary="Statically linked (glibc) OpenShell sandbox runtime (/openshell-sandbox), mounted read-only into each sandbox workload container" \
+      description="OpenShell sandbox runtime (/openshell-sandbox, glibc + system OpenSSL 3 from the workload image), mounted read-only into each sandbox workload container" \
+      summary="OpenShell sandbox runtime (/openshell-sandbox, glibc + system OpenSSL 3 from the workload image), mounted read-only into each sandbox workload container" \
       name="rhoai/odh-openshell-sandbox-rhel9" \
       maintainer="['managed-open-data-hub@redhat.com']" \
       io.openshift.expose-services="" \

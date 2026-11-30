@@ -21,6 +21,35 @@ on tag pushes matching `v*-forge.*` (or by dispatch) and publishes
 `:sha-<commit>`. The tag, minus the leading `v`, is stamped into every binary
 through `OPENSHELL_VERSION`, so all three report the same version string.
 
+## Sandbox runtime: workload images must provide glibc + OpenSSL 3
+
+This fork deliberately deviates from upstream here. Upstream builds the
+sandbox runtime (`/openshell-sandbox` in `odh-openshell-sandbox`, mounted
+read-only into every sandbox workload container) fully static so it runs in
+any image. The Forge build links it dynamically against the platform OpenSSL,
+like the gateway, supervisor and CLI, so all Forge TLS/crypto runs on the
+system OpenSSL (no AWS-LC, no bundled OpenSSL) and the workload's OpenSSL
+configuration, crypto-policies and FIPS mode apply as for any RHEL program.
+
+The runtime resolves its libraries from the **workload image**, so every
+workload image must ship:
+
+| Requirement | Why |
+| --- | --- |
+| glibc >= 2.34 (`/lib64/ld-linux-x86-64.so.2` or `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`) | built on UBI 9 |
+| `libgcc_s.so.1` | Rust unwinding |
+| OpenSSL >= 3.5 (`libssl.so.3`, `libcrypto.so.3`) in the default library path | TLS, PKI, JWT, AES-GCM |
+
+Forge workloads (Project Hummingbird `core-runtime` via
+`forge-sandbox-runtime`, the AIPCC agentic OpenClaw base, UBI 9 images)
+satisfy this. Alpine/musl, distroless without OpenSSL and older-glibc images
+do not. The symptom is a sandbox container that exits immediately with
+`openshell-sandbox: error while loading shared libraries: libssl.so.3: cannot
+open shared object file: No such file or directory` (or
+``version `GLIBC_2.34' not found``); the loader fails before any OpenShell
+code runs. The `odh-openshell-sandbox` image itself carries `openssl-libs` so
+`copy-self` and `--version` run from it. Details: `crates/openshell-crypto/CRYPTO.md`.
+
 ## Forward connection sweep (`forward-sweep.yml`)
 
 `.github/workflows/forward-sweep.yml` (manual dispatch) measures the cost of

@@ -15,9 +15,30 @@
 > `default-https-client`; OTLP/tonic use `tls-provider-agnostic`. `russh` has
 > no OpenSSL backend and uses `ring` for SSH transport ciphers (plus its
 > RustCrypto dependencies), as before for its non-cipher primitives.
-> The gateway, supervisor and CLI images link the platform `openssl-libs`
-> dynamically; the fully-static sandbox runtime links a static OpenSSL built
-> from the matching upstream release (no FIPS provider).
+> The gateway, supervisor, sandbox runtime and CLI are glibc binaries linked
+> dynamically against the platform OpenSSL (`libssl.so.3`/`libcrypto.so.3`);
+> no binary bundles or statically links OpenSSL. The system OpenSSL
+> configuration (`openssl.cnf`, crypto-policies) applies as for any RHEL
+> program, and FIPS mode follows the host/image the process runs in.
+>
+> **Workload base requirement (deviation from upstream).** Upstream builds
+> the sandbox runtime (`openshell-sandbox`, image `odh-openshell-sandbox`)
+> fully static so it runs in arbitrary workload images. In this fork it is
+> dynamically linked: it is mounted into each workload container and resolves
+> `ld-linux`, `libc.so.6`, `libssl.so.3` and `libcrypto.so.3` from the
+> **workload image**, and uses the workload's OpenSSL configuration and FIPS
+> provider. Every workload image must therefore ship glibc >= 2.34,
+> `libgcc_s.so.1` and OpenSSL >= 3.5 (any glibc + OpenSSL 3 base such as
+> UBI 9 / RHEL 9 or Project Hummingbird; the binary is built on UBI 9; its
+> versioned OpenSSL symbols need only `OPENSSL_3.0.0`). Alpine/musl, distroless
+> without OpenSSL, or older glibc images are not supported. On such an image
+> the runtime never reaches `main`; the dynamic loader fails with
+> `openshell-sandbox: error while loading shared libraries: libssl.so.3:
+> cannot open shared object file: No such file or directory` (or
+> ``version `GLIBC_2.34' not found``), which is the symptom to look for in
+> the sandbox container log. If the libraries load but OpenSSL cannot be
+> initialized, startup fails with "failed to initialize the workload's system
+> OpenSSL".
 
 OpenShell routes first-party security-sensitive cryptography through
 `openshell-crypto`. The workspace selects AWS-LC as the production backend.
