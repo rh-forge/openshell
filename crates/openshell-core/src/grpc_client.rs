@@ -2382,6 +2382,14 @@ pub struct ProviderSubjectTokenExchangeResult {
     pub token_type: String,
 }
 
+/// A gRPC status as a report that names the status code and message, for
+/// callers that only log the error (the tonic `Display` spells out the code
+/// description instead of its name).
+#[must_use]
+pub fn status_report(status: Status) -> miette::Report {
+    miette::miette!("gRPC {:?}: {}", status.code(), status.message())
+}
+
 impl CachedOpenShellClient {
     pub async fn connect(gateway: &GatewayEndpoint) -> Result<Self> {
         Self::connect_with_credentials(gateway, ExtensionCredentialStore::new()).await
@@ -2534,7 +2542,7 @@ impl CachedOpenShellClient {
                 workspace_scope: Some(crate::proto::workspace_selector(self.workspace())),
             })
             .await
-            .into_diagnostic()?;
+            .map_err(status_report)?;
 
         Ok(response.into_inner())
     }

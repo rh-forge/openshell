@@ -1605,7 +1605,10 @@ pub async fn run_sandbox_instance(
                             )
                             .await
                             {
-                                warn!(error = %e, "Failed to flush denial summaries to gateway");
+                                warn!(
+                                    error = %error_chain(&e),
+                                    "Failed to flush denial summaries to gateway"
+                                );
                             }
                         }
                     },
@@ -1650,7 +1653,10 @@ pub async fn run_sandbox_instance(
                             )
                             .await
                             {
-                                warn!(error = %e, "Failed to flush activity summary to gateway");
+                                warn!(
+                                    error = %error_chain(&e),
+                                    "Failed to flush activity summary to gateway"
+                                );
                             }
                         }
                     },
@@ -2139,7 +2145,9 @@ async fn flush_proposals_to_gateway(
     use openshell_core::grpc_client::CachedOpenShellClient;
     use openshell_core::proto::{DenialSummary, L7RequestSample};
 
-    let client = CachedOpenShellClient::connect(gateway).await?;
+    let client = CachedOpenShellClient::connect(gateway)
+        .await
+        .wrap_err("connect to gateway")?;
     client.set_workspace(workspace.to_string());
 
     let proto_summaries: Vec<DenialSummary> = summaries
@@ -2194,9 +2202,21 @@ async fn flush_proposals_to_gateway(
             Vec::new(),
             "mechanistic",
         )
-        .await?;
+        .await
+        .wrap_err("SubmitPolicyAnalysis (denial summaries)")?;
 
     Ok(())
+}
+
+/// One-line rendering of an error and its causes, so a flush failure log
+/// carries the gRPC status code and message rather than only the outermost
+/// context.
+fn error_chain(error: &miette::Report) -> String {
+    error
+        .chain()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 /// Flush an anonymous activity summary to the gateway via `SubmitPolicyAnalysis`.
@@ -2209,7 +2229,9 @@ async fn flush_activity_to_gateway(
     use openshell_core::grpc_client::CachedOpenShellClient;
     use openshell_core::proto::{DenialGroupCount, NetworkActivitySummary};
 
-    let client = CachedOpenShellClient::connect(gateway).await?;
+    let client = CachedOpenShellClient::connect(gateway)
+        .await
+        .wrap_err("connect to gateway")?;
     client.set_workspace(workspace.to_string());
 
     let proto_summary = NetworkActivitySummary {
@@ -2240,7 +2262,8 @@ async fn flush_activity_to_gateway(
             vec![proto_summary],
             "activity",
         )
-        .await?;
+        .await
+        .wrap_err("SubmitPolicyAnalysis (activity summary)")?;
 
     Ok(())
 }
@@ -8243,3 +8266,23 @@ permit (principal, action == Sandbox::Action::"NetworkConnect",
 
 #[cfg(test)]
 mod legacy_startup_regression_tests;
+
+#[cfg(test)]
+mod flush_error_tests {
+    use super::*;
+
+    #[test]
+    fn flush_errors_keep_the_grpc_status_code_and_message() {
+        let error: Result<()> = Err(openshell_core::grpc_client::status_report(
+            tonic::Status::failed_precondition(
+                "SubmitPolicyAnalysis load current effective policy: provider 'p' not found",
+            ),
+        ))
+        .wrap_err("SubmitPolicyAnalysis (denial summaries)");
+        assert_eq!(
+            error_chain(&error.unwrap_err()),
+            "SubmitPolicyAnalysis (denial summaries): gRPC FailedPrecondition: \
+             SubmitPolicyAnalysis load current effective policy: provider 'p' not found"
+        );
+    }
+}

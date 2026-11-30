@@ -5727,9 +5727,46 @@ async fn ensure_log_stream_sandbox_scope(
 // Draft policy recommendation handlers
 // ---------------------------------------------------------------------------
 
+/// `SubmitPolicyAnalysis`, with the failing stage named in the error.
+///
+/// Supervisors flush denial summaries every few seconds and only log the
+/// returned status, so a bare internal error does not say which step of the
+/// analysis failed. Keep the status code and prefix the message with the
+/// stage; log it here too, where the gateway's own error context is visible.
 pub(super) async fn handle_submit_policy_analysis(
     state: &Arc<ServerState>,
     request: Request<SubmitPolicyAnalysisRequest>,
+) -> Result<Response<SubmitPolicyAnalysisResponse>, Status> {
+    let sandbox_name = request.get_ref().name.clone();
+    let analysis_mode = request.get_ref().analysis_mode.clone();
+    let mut step = "authenticate";
+    let result = submit_policy_analysis_staged(state, request, &mut step).await;
+    result.map_err(|status| {
+        // Caller errors are already audited by the authorization path.
+        if !matches!(
+            status.code(),
+            Code::InvalidArgument | Code::PermissionDenied | Code::Unauthenticated | Code::NotFound
+        ) {
+            warn!(
+                sandbox = %sandbox_name,
+                analysis_mode = %analysis_mode,
+                step,
+                code = ?status.code(),
+                message = %status.message(),
+                "SubmitPolicyAnalysis failed"
+            );
+        }
+        Status::new(
+            status.code(),
+            format!("SubmitPolicyAnalysis {step}: {}", status.message()),
+        )
+    })
+}
+
+async fn submit_policy_analysis_staged(
+    state: &Arc<ServerState>,
+    request: Request<SubmitPolicyAnalysisRequest>,
+    step: &mut &'static str,
 ) -> Result<Response<SubmitPolicyAnalysisResponse>, Status> {
     let principal = request
         .extensions()
@@ -5737,6 +5774,7 @@ pub(super) async fn handle_submit_policy_analysis(
         .cloned()
         .ok_or_else(|| Status::unauthenticated("missing principal"))?;
     let req = request.into_inner();
+    *step = "resolve workspace";
     let workspace = super::workspace::resolve_workspace(
         state.store.as_ref(),
         selected_workspace_name(req.workspace_scope.as_ref())?,
@@ -5747,6 +5785,7 @@ pub(super) async fn handle_submit_policy_analysis(
         return Err(Status::invalid_argument("name is required"));
     }
 
+    *step = "resolve sandbox";
     let sandbox = resolve_sandbox_by_name_for_principal(
         state.store.as_ref(),
         &workspace,
@@ -5780,10 +5819,12 @@ pub(super) async fn handle_submit_policy_analysis(
     // case for the common single-chunk submission shape. If real workloads
     // surface a problem with batches that interact across chunks, the right
     // fix is to recompute baseline after each successful auto-approve.
+    *step = "load provider profile catalog";
     let provider_profile_catalog = state
         .provider_profile_sources
         .snapshot_catalog(state.store.as_ref(), &workspace)
         .await?;
+    *step = "load current effective policy";
     let current_policy = current_effective_policy_for_sandbox(
         state,
         &provider_profile_catalog,
@@ -5792,12 +5833,14 @@ pub(super) async fn handle_submit_policy_analysis(
         &sandbox_id,
     )
     .await?;
+    *step = "load active policy version";
     let active_policy_version = state
         .store
         .get_latest_policy(&sandbox_id)
         .await
         .map_err(|error| Status::internal(format!("fetch latest policy failed: {error}")))?
         .map_or(0, |record| record.version);
+    *step = "reconcile pending chunks";
     reconcile_pending_chunks_covered_by_policy(
         state,
         &sandbox_id,
@@ -5805,6 +5848,7 @@ pub(super) async fn handle_submit_policy_analysis(
         active_policy_version,
     )
     .await?;
+    *step = "load base policy";
     let current_base_policy =
         current_base_policy_for_sandbox(state.store.as_ref(), &sandbox).await?;
 
@@ -5813,6 +5857,7 @@ pub(super) async fn handle_submit_policy_analysis(
     // and managed fleet-wide. Default (no setting, or any value other than
     // exact "auto") preserves OpenShell's default-deny posture: every
     // proposal lands in `pending` for a human reviewer.
+    *step = "resolve proposal approval mode";
     let (auto_approve_enabled, resolved_from) =
         resolve_proposal_approval_mode(state.store.as_ref(), &workspace, sandbox.object_name())
             .await?;
@@ -5826,6 +5871,7 @@ pub(super) async fn handle_submit_policy_analysis(
         .as_ref()
         .map(|spec| spec.providers.clone())
         .unwrap_or_default();
+    *step = "build credential set";
     let credential_set = build_credential_set_for_sandbox_with_catalog(
         state.store.as_ref(),
         &provider_profile_catalog,
@@ -5833,6 +5879,7 @@ pub(super) async fn handle_submit_policy_analysis(
         &provider_names_for_creds,
     )
     .await?;
+    *step = "load provider merge validation data";
     let merge_validation = sandbox_policy_merge_validation_data_with_catalog(
         state,
         &workspace,
@@ -5847,6 +5894,7 @@ pub(super) async fn handle_submit_policy_analysis(
         credential_binding: Some(&credential_binding_context),
     };
 
+    *step = "load draft version";
     let current_version = state
         .store
         .get_draft_version(&sandbox_id)
@@ -5859,6 +5907,7 @@ pub(super) async fn handle_submit_policy_analysis(
     let mut rejection_reasons: Vec<String> = Vec::new();
     let mut accepted_chunk_ids: Vec<String> = Vec::new();
 
+    *step = "persist draft chunks";
     for chunk in &req.proposed_chunks {
         if chunk.rule_name.is_empty() {
             rejected += 1;
@@ -11392,6 +11441,68 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(!messages.contains(&"pre-epoch"));
         assert!(messages.contains(&"epoch"));
+    }
+
+    #[tokio::test]
+    async fn submit_policy_analysis_errors_name_the_failing_stage() {
+        use openshell_core::proto::{DenialSummary, NetworkActivitySummary};
+
+        let state = test_server_state().await;
+        let (sandbox_id, sandbox_name) = ("sb-stage-error", "stage-error");
+        // A provider deleted under the sandbox: the denial analysis needs the
+        // provider records, the activity-only path does not.
+        state
+            .store
+            .put_message(&test_sandbox(
+                sandbox_id,
+                sandbox_name,
+                ProtoSandboxPolicy::default(),
+                vec!["deleted-provider".to_string()],
+            ))
+            .await
+            .unwrap();
+        let request = |summaries, activity| SubmitPolicyAnalysisRequest {
+            workspace_scope: Some(openshell_core::proto::workspace_selector("default")),
+            name: sandbox_name.to_string(),
+            analysis_mode: "mechanistic".to_string(),
+            summaries,
+            network_activity_summaries: activity,
+            ..Default::default()
+        };
+
+        handle_submit_policy_analysis(
+            &state,
+            with_sandbox(
+                Request::new(request(vec![], vec![NetworkActivitySummary::default()])),
+                sandbox_id,
+            ),
+        )
+        .await
+        .expect("activity-only flushes stop before provider loading");
+
+        let status = handle_submit_policy_analysis(
+            &state,
+            with_sandbox(
+                Request::new(request(
+                    vec![DenialSummary {
+                        host: "api.example.com".into(),
+                        port: 443,
+                        binary: "/usr/bin/node-26".into(),
+                        count: 1,
+                        ..Default::default()
+                    }],
+                    vec![],
+                )),
+                sandbox_id,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(
+            status.message(),
+            "SubmitPolicyAnalysis load current effective policy: provider 'deleted-provider' not found"
+        );
     }
 
     #[tokio::test]
