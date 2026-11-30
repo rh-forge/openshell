@@ -194,6 +194,8 @@ async fn run_server(
     server_key: String,
     ca_cert: String,
 ) -> std::net::SocketAddr {
+    // Rustls has no built-in provider in this build; tonic uses the process default.
+    openshell_crypto::tls::ensure_default_provider();
     let identity = Identity::from_pem(server_cert, server_key);
     let client_ca = TlsCertificate::from_pem(ca_cert);
     let tls = ServerTlsConfig::new()
@@ -438,6 +440,8 @@ async fn run_server_no_client_auth(
     server_cert: String,
     server_key: String,
 ) -> std::net::SocketAddr {
+    // Rustls has no built-in provider in this build; tonic uses the process default.
+    openshell_crypto::tls::ensure_default_provider();
     let identity = Identity::from_pem(server_cert, server_key);
     let tls = ServerTlsConfig::new().identity(identity);
 

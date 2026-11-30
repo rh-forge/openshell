@@ -411,6 +411,8 @@ struct TestServer {
 }
 
 async fn run_server() -> TestServer {
+    // Rustls has no built-in provider in this build; tonic uses the process default.
+    openshell_crypto::tls::ensure_default_provider();
     let (ca, ca_key) = build_ca();
     let (server_cert, server_key) = build_server_cert(&ca, &ca_key);
     let (client_cert, client_key) = build_client_cert(&ca, &ca_key);

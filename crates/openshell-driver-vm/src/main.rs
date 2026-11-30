@@ -290,6 +290,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))?;
     let args = Args::parse();
     if let Some(request) = args.internal_prepare_image {
         openshell_driver_vm::driver::run_image_preparation_worker(&request)

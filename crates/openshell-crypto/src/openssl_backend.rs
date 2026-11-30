@@ -291,9 +291,69 @@ impl OpenSsl {
     }
 }
 
+/// `rustls-openssl` key loading plus the public key of each loaded key.
+///
+/// rustls-openssl 0.4.1 signing keys do not report their public key, so
+/// Rustls cannot run its certificate/key consistency check
+/// (`Error::InconsistentKeys`) when a config is built, as it does with
+/// AWS-LC. A mismatched pair would then only fail at handshake time. This
+/// wrapper derives the `SubjectPublicKeyInfo` from the private key with
+/// OpenSSL and reports it, restoring the load-time rejection.
+#[derive(Debug)]
+struct KeyProvider;
+
+static KEY_PROVIDER: KeyProvider = KeyProvider;
+
+#[derive(Debug)]
+struct SigningKeyWithPublicKey {
+    inner: std::sync::Arc<dyn rustls::sign::SigningKey>,
+    spki: Vec<u8>,
+}
+
+impl rustls::sign::SigningKey for SigningKeyWithPublicKey {
+    fn choose_scheme(
+        &self,
+        offered: &[rustls::SignatureScheme],
+    ) -> Option<Box<dyn rustls::sign::Signer>> {
+        self.inner.choose_scheme(offered)
+    }
+    fn public_key(&self) -> Option<rustls::pki_types::SubjectPublicKeyInfoDer<'_>> {
+        Some(self.spki.as_slice().into())
+    }
+    fn algorithm(&self) -> rustls::SignatureAlgorithm {
+        self.inner.algorithm()
+    }
+}
+
+impl rustls::crypto::KeyProvider for KeyProvider {
+    fn load_private_key(
+        &self,
+        key_der: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+        let spki = PKey::private_key_from_der(key_der.secret_der())
+            .and_then(|key| key.public_key_to_der())
+            .ok();
+        let inner = rustls_openssl::default_provider()
+            .key_provider
+            .load_private_key(key_der)?;
+        match spki {
+            Some(spki) if inner.public_key().is_none() => {
+                Ok(std::sync::Arc::new(SigningKeyWithPublicKey { inner, spki }))
+            }
+            _ => Ok(inner),
+        }
+    }
+    fn fips(&self) -> bool {
+        rustls_openssl::default_provider().key_provider.fips()
+    }
+}
+
 impl ProtocolBackend for OpenSsl {
     fn tls_provider(&self) -> rustls::crypto::CryptoProvider {
-        rustls_openssl::default_provider()
+        rustls::crypto::CryptoProvider {
+            key_provider: &KEY_PROVIDER,
+            ..rustls_openssl::default_provider()
+        }
     }
     fn generate_keypair(
         &self,

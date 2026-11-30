@@ -8327,7 +8327,7 @@ mod tests {
         GpuResourceRequirements, ResourceRequirements,
     };
     use prost_types::{Struct, Value, value::Kind};
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use rcgen::{BasicConstraints, CertificateParams, IsCa};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -8455,8 +8455,12 @@ mod tests {
         for _ in 0..certificate_count {
             let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
             params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-            let key = KeyPair::generate().unwrap();
-            pem.push_str(&params.self_signed(&key).unwrap().pem());
+            let key = openshell_crypto::pki::generate_keypair().unwrap();
+            pem.push_str(
+                &openshell_crypto::pki::self_signed(params, &key)
+                    .unwrap()
+                    .pem(),
+            );
         }
         pem.into_bytes()
     }

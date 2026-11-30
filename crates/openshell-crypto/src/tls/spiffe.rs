@@ -185,8 +185,7 @@ mod tests {
         use crate::pki;
 
         #[cfg(all(feature = "openssl", not(feature = "aws-lc")))]
-        crate::install_default_context(crate::CryptoContext::new(Box::new(crate::OpenSsl)))
-            .unwrap();
+        crate::install_default_context(crate::openssl_context().clone()).unwrap();
 
         let ca_key = pki::generate_keypair().unwrap();
         let mut ca_params = rcgen::CertificateParams::default();

@@ -646,6 +646,54 @@ mod tests {
         );
     }
 
+    /// The supervisor's `additional_ca_bundle` file (Forge CA) reaches upstream
+    /// verification through the system-OpenSSL Rustls provider: the file is
+    /// read and folded exactly as `run_networking` does, the resulting client
+    /// config is built on `rustls-openssl`, and it verifies a private-CA-signed
+    /// upstream over a real loopback handshake.
+    #[tokio::test]
+    async fn additional_ca_bundle_file_is_verified_through_openssl() {
+        let hostname = "forge-ca.example";
+        let private_ca = SandboxCa::generate().unwrap();
+        let ca_dir = tempfile::tempdir().unwrap();
+        let ca_path = ca_dir.path().join("additional-ca.pem");
+        std::fs::write(&ca_path, private_ca.cert_pem()).unwrap();
+        let cert_cache = CertCache::new(private_ca);
+        let leaf = cert_cache.get_or_generate(hostname).unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(
+            openshell_crypto::tls::server_builder()
+                .with_no_client_auth()
+                .with_single_cert(leaf.cert_chain.clone(), leaf.private_key.clone_key())
+                .unwrap(),
+        ));
+
+        assert_eq!(
+            openshell_crypto::default_context()
+                .verify_posture(false)
+                .unwrap()
+                .backend,
+            "openssl"
+        );
+        let mut bundle = String::new();
+        crate::run::append_additional_ca_bundle(&mut bundle, Some(ca_path.to_str().unwrap()))
+            .unwrap();
+        let config = build_upstream_client_config(&bundle).unwrap();
+        assert!(openshell_crypto::is_openssl_tls_provider(
+            config.crypto_provider()
+        ));
+
+        let addr = serve_one(acceptor).await;
+        let tcp = openshell_core::net::connect_tcp_nodelay_best_effort(addr)
+            .await
+            .unwrap();
+        let result = tls_connect_upstream(tcp, hostname, &config).await;
+        assert!(
+            result.is_ok(),
+            "Forge CA must be trusted: {:?}",
+            result.err()
+        );
+    }
+
     /// Helper: generate a self-signed CA and return its PEM string.
     fn generate_ca_pem() -> String {
         SandboxCa::generate().unwrap().ca_cert_pem

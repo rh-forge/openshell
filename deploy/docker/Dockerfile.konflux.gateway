@@ -23,7 +23,7 @@ ARG TARGETARCH
 
 RUN dnf install -y --nodocs --setopt=install_weak_deps=0 \
         gcc gcc-c++ make cmake xz \
-        openssl-devel git-core clang-devel \
+        openssl-devel pkgconf-pkg-config git-core clang-devel \
         gcc-toolset-14 gcc-toolset-14-gcc-c++ \
     && dnf clean all
 
@@ -65,7 +65,7 @@ RUN mkdir -p /tmp/z3-src \
     && tar xzf /cachi2/output/deps/generic/z3-${Z3_VERSION}.tar.gz -C /tmp/z3-src --strip-components=1 \
     && VER="${OPENSHELL_VERSION#v}" \
     && if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi \
-    && Z3_SYS_BUNDLED_DIR_OVERRIDE=/tmp/z3-src \
+    && Z3_SYS_BUNDLED_DIR_OVERRIDE=/tmp/z3-src OPENSSL_NO_VENDOR=1 \
     cargo build --release \
         --package openshell-gateway \
         --no-default-features \
@@ -76,7 +76,10 @@ RUN mkdir -p /tmp/z3-src \
 # ---------------------------------------------------------------------------
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8@sha256:7fbeae18dc9476399f565e68255f602a3374ea8614ba3d14843565131a13ff93
 
-RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 ca-certificates \
+# Platform OpenSSL: the gateway links libssl/libcrypto dynamically (rustls on
+# the system-OpenSSL provider; no AWS-LC), so FIPS mode and crypto-policies
+# come from this image's openssl-libs.
+RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 ca-certificates openssl-libs \
     && microdnf clean all
 
 COPY --from=builder --chmod=0555 \

@@ -119,3 +119,44 @@ fn tls12_and_tls13_enforce_server_and_client_authentication() {
         ));
     }
 }
+
+#[test]
+fn certificate_and_key_consistency_is_checked_when_a_config_is_built() {
+    init_openssl();
+    let certified = pki::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let other = pki::generate_keypair().unwrap();
+    let key = |key: &pki::KeyPair| {
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().unwrap().into())
+    };
+    let chain = vec![certified.cert.der().clone()];
+
+    assert!(
+        tls::try_server_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain.clone(), key(&certified.key_pair))
+            .is_ok()
+    );
+    assert!(matches!(
+        tls::try_server_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain.clone(), key(&other)),
+        Err(rustls::Error::InconsistentKeys(
+            rustls::InconsistentKeys::KeyMismatch
+        ))
+    ));
+    assert!(matches!(
+        tls::try_client_builder()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_client_auth_cert(chain, key(&other)),
+        Err(rustls::Error::InconsistentKeys(
+            rustls::InconsistentKeys::KeyMismatch
+        ))
+    ));
+    // The provider identity used for posture checks is unchanged by the wrapper.
+    assert!(openshell_crypto::is_openssl_tls_provider(
+        &OpenSsl.tls_provider()
+    ));
+}

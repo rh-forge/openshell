@@ -177,7 +177,7 @@ fn advance_allocation_epoch(path: &std::path::Path, sandbox_id: Option<&str>) ->
 ///
 /// Fails closed on an unreadable or certificate-free bundle, matching the
 /// corporate-proxy CA bundle's validation.
-fn append_additional_ca_bundle(
+pub(crate) fn append_additional_ca_bundle(
     system_ca_bundle: &mut String,
     additional_ca_bundle: Option<&str>,
 ) -> Result<(), String> {

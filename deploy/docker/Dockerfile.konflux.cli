@@ -6,9 +6,8 @@
 # CLI image for RHEL/Konflux (hermetic build).
 #
 # Multi-stage build that compiles the openshell CLI from source on UBI9 as a
-# fully-static binary. It is built against glibc with
-# `-C target-feature=+crt-static` using Red Hat's glibc-static package
-# (CodeReady Builder), so the build has no dependency on musl.
+# glibc binary dynamically linked against the platform OpenSSL (rustls on the
+# system-OpenSSL provider; no AWS-LC). The runtime stage ships openssl-libs.
 #
 # Requires prefetched dependencies via Hermeto (cargo, rpm, generic).
 # See deploy/konflux/ for prefetch configs.
@@ -18,7 +17,7 @@
 ARG RUST_VERSION=1.95.0
 
 # ---------------------------------------------------------------------------
-# Build stage: compile CLI (fully-static glibc binary)
+# Build stage: compile CLI (glibc, system OpenSSL)
 # ---------------------------------------------------------------------------
 FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:25a147defd01e19674714f55d17538c8dbe55d8c305fa157ecc3f9c8977b05b6 AS builder
 
@@ -27,8 +26,7 @@ ARG TARGETARCH
 
 RUN dnf install -y --nodocs \
         gcc gcc-c++ make cmake \
-        glibc-static \
-        openssl-devel git-core xz \
+        openssl-devel pkgconf-pkg-config git-core xz \
     && dnf clean all
 
 # Extract the Rust toolchain (GNU target) and record the target triple. The
@@ -54,19 +52,19 @@ COPY proto/ proto/
 COPY providers/ providers/
 
 # Scope workspace to CLI crates only -- avoids pulling in server/sandbox
-# dependencies (aws-lc-sys, russh) that are unnecessary for the CLI.
+# dependencies (russh, Z3) that are unnecessary for the CLI.
 RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/openshell-cli", "crates/openshell-core", "crates/openshell-bootstrap", "crates/openshell-policy", "crates/openshell-prover", "crates/openshell-providers", "crates/openshell-sdk", "crates/openshell-tui"]|' Cargo.toml
 
 # Version stamped into the binary via openshell-core::VERSION; tag builds
 # pass the git tag with the leading "v" stripped. Empty otherwise.
 ARG OPENSHELL_VERSION=""
 
-# `-C target-feature=+crt-static` links glibc statically, producing a
-# fully-static (static-PIE) binary with no runtime libc dependency.
+# Dynamically linked against the platform OpenSSL (openssl-libs in the
+# runtime stage): rustls runs on the system-OpenSSL provider, no AWS-LC.
 RUN . /tmp/build-env && \
     VER="${OPENSHELL_VERSION#v}" && \
     if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi && \
-    RUSTFLAGS="-C target-feature=+crt-static" \
+    OPENSSL_NO_VENDOR=1 \
     cargo build --release \
         --target "${RUST_TARGET}" \
         --package openshell-cli && \
@@ -78,14 +76,14 @@ RUN . /tmp/build-env && \
 # ---------------------------------------------------------------------------
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8@sha256:7fbeae18dc9476399f565e68255f602a3374ea8614ba3d14843565131a13ff93
 
-RUN microdnf install -y --nodocs ca-certificates \
+RUN microdnf install -y --nodocs ca-certificates openssl-libs \
     && microdnf clean all
 
 COPY --from=builder --chmod=0555 /build/output/openshell /usr/local/bin/openshell
 
 LABEL com.redhat.component="odh-openshell-cli-container" \
-      description="Statically linked (glibc) CLI for OpenShell sandboxed AI agent runtimes" \
-      summary="Statically linked (glibc) CLI for OpenShell sandboxed AI agent runtimes" \
+      description="CLI for OpenShell sandboxed AI agent runtimes (system OpenSSL)" \
+      summary="CLI for OpenShell sandboxed AI agent runtimes (system OpenSSL)" \
       name="rhoai/odh-openshell-cli-rhel9" \
       maintainer="['managed-open-data-hub@redhat.com']" \
       io.openshift.expose-services="" \

@@ -16,6 +16,16 @@ compile_error!(
      build a telemetry-free gateway with `--no-default-features --features defaults-without-telemetry`"
 );
 
+/// Select system OpenSSL for all crypto in this process.
+///
+/// Covers the first-party facade, the Rustls process default used by
+/// tonic/kube/sqlx/hyper-rustls/reqwest, and jsonwebtoken. `main` calls this
+/// before anything else.
+pub fn install_crypto() -> miette::Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))
+}
+
 #[cfg(all(not(target_os = "windows"), feature = "compute-driver-vm"))]
 mod vm;
 

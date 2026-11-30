@@ -5,6 +5,7 @@
 //! format and provider commit semantics; this is not a remote service contract.
 
 #[doc(hidden)]
+mod aws_http;
 pub mod engine;
 pub mod minter;
 pub mod secret_refs;

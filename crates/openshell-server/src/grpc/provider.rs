@@ -5265,8 +5265,8 @@ async fn validate_supervisor_jwt_svid(
         .fetch_jwt_bundles()
         .await
         .map_err(|error| token_grant_workload_api_status(error, tonic::Code::Internal))?;
-    spiffe::JwtSvid::parse_and_validate(token, &bundles, &[expected_audience])
-        .map_err(|_| token_grant_identity_rejected(tonic::Code::PermissionDenied))?;
+    openshell_spire::verify_jwt_svid(token, &bundles, expected_audience)
+        .ok_or_else(|| token_grant_identity_rejected(tonic::Code::PermissionDenied))?;
     Ok(unverified)
 }
 

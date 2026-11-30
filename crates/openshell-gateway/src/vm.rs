@@ -935,11 +935,12 @@ mod tests {
     #[test]
     fn vm_driver_receives_the_trace_collectors_tls_file_paths() {
         let dir = tempdir().unwrap();
-        let certified = rcgen::generate_simple_self_signed(vec!["collector".into()]).unwrap();
+        let certified =
+            openshell_crypto::pki::generate_simple_self_signed(vec!["collector".into()]).unwrap();
         let [ca, cert, key] = ["ca.pem", "client.pem", "client-key.pem"].map(|name| {
             let path = dir.path().join(name);
             let pem = if name == "client-key.pem" {
-                certified.signing_key.serialize_pem()
+                certified.key_pair.serialize_pem().unwrap()
             } else {
                 certified.cert.pem()
             };

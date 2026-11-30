@@ -128,10 +128,7 @@ fn pki_and_jwt_reject_inconsistent_ec_private_keys() {
 #[test]
 fn pki_enforces_rsa_minimum_size_for_pem_and_pkcs8() {
     // Certificate construction uses the facade for its random serial number.
-    openshell_crypto::install_default_context(openshell_crypto::CryptoContext::new(Box::new(
-        OpenSsl,
-    )))
-    .unwrap();
+    openshell_crypto::install_default_context(openshell_crypto::openssl_context().clone()).unwrap();
     #[cfg(feature = "aws-lc")]
     let aws = openshell_crypto::CryptoContext::default();
     let backends: &[&dyn ProtocolBackend] = &[

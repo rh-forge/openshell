@@ -82,6 +82,9 @@ async fn edge_tunnel_addr(server: &str, token: &str) -> Result<SocketAddr> {
 /// | `https://` | `Some(Oidc)` or `None` | `false` | tonic TLS, optionally pin `ca_cert` and present `client_identity` |
 pub async fn build_channel(config: &ClientConfig) -> Result<Channel> {
     let gateway = &config.gateway;
+    // Tonic and tokio-tungstenite (edge tunnel) build their Rustls configs from the process
+    // default provider; Rustls has no built-in provider in this build.
+    openshell_crypto::tls::ensure_default_provider();
 
     // Branch 1 — plaintext.
     if gateway.starts_with("http://") {

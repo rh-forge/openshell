@@ -331,9 +331,8 @@ pub async fn fetch(
         .map_err(|_| identity_rejected())?;
         let mut set = spiffe::JwtBundleSet::new();
         set.add_bundle(bundle);
-        openshell_crypto::install_jwt_provider();
-        let verified = spiffe::JwtSvid::parse_and_validate(&svid.svid, &set, &[audience])
-            .map_err(|_| identity_rejected())?;
+        let verified =
+            crate::verify_jwt_svid(&svid.svid, &set, audience).ok_or_else(identity_rejected)?;
         if verified.spiffe_id().to_string() != expected {
             return Err(identity_rejected());
         }
@@ -350,6 +349,78 @@ pub async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DOMAIN: &str = "example.org";
+    const KID: &str = "authority-1";
+
+    fn authority() -> (jsonwebtoken::EncodingKey, spiffe::JwtBundleSet) {
+        openshell_crypto::install_jwt_provider();
+        let key = openshell_crypto::pki::generate_keypair().unwrap();
+        let signing =
+            jsonwebtoken::EncodingKey::from_ec_pem(key.serialize_pem().unwrap().as_bytes())
+                .unwrap();
+        let mut jwk =
+            jsonwebtoken::jwk::Jwk::from_encoding_key(&signing, jsonwebtoken::Algorithm::ES256)
+                .unwrap();
+        jwk.common.key_id = Some(KID.into());
+        let mut bundle = spiffe::JwtBundle::new(spiffe::TrustDomain::new(DOMAIN).unwrap());
+        bundle
+            .add_jwk_authority_json(&serde_json::to_vec(&jwk).unwrap())
+            .unwrap();
+        let mut set = spiffe::JwtBundleSet::new();
+        set.add_bundle(bundle);
+        (signing, set)
+    }
+
+    fn token(signing: &jsonwebtoken::EncodingKey, kid: &str, claims: &serde_json::Value) -> String {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = Some(kid.into());
+        header.typ = Some("JWT".into());
+        openshell_crypto::jwt::encode(&header, claims, signing).unwrap()
+    }
+
+    #[test]
+    fn jwt_svid_verification_uses_the_bundle_and_enforces_claims() {
+        let (signing, bundle) = authority();
+        let subject = format!("spiffe://{DOMAIN}/sandbox/a");
+        let valid =
+            serde_json::json!({"sub": subject, "aud": ["openshell"], "exp": 4_000_000_000_u64});
+        let verified =
+            crate::verify_jwt_svid(&token(&signing, KID, &valid), &bundle, "openshell").unwrap();
+        assert_eq!(verified.spiffe_id().to_string(), subject);
+
+        // Wrong audience, expired, unknown key id, foreign trust domain.
+        assert!(crate::verify_jwt_svid(&token(&signing, KID, &valid), &bundle, "other").is_none());
+        let expired = serde_json::json!({"sub": subject, "aud": "openshell", "exp": 1});
+        assert!(
+            crate::verify_jwt_svid(&token(&signing, KID, &expired), &bundle, "openshell").is_none()
+        );
+        assert!(
+            crate::verify_jwt_svid(&token(&signing, "unknown", &valid), &bundle, "openshell")
+                .is_none()
+        );
+        let foreign = serde_json::json!({"sub": "spiffe://other.org/a", "aud": "openshell", "exp": 4_000_000_000_u64});
+        assert!(
+            crate::verify_jwt_svid(&token(&signing, KID, &foreign), &bundle, "openshell").is_none()
+        );
+
+        // A key outside the bundle cannot sign for the bundle's kid.
+        let (other_signing, _) = authority();
+        assert!(
+            crate::verify_jwt_svid(&token(&other_signing, KID, &valid), &bundle, "openshell")
+                .is_none()
+        );
+        // Tampered payload.
+        let good = token(&signing, KID, &valid);
+        let mut parts: Vec<&str> = good.split('.').collect();
+        let forged_claims = token(
+            &signing,
+            KID,
+            &serde_json::json!({"sub": format!("spiffe://{DOMAIN}/sandbox/b"), "aud": "openshell", "exp": 4_000_000_000_u64}),
+        );
+        parts[1] = forged_claims.split('.').nth(1).unwrap();
+        assert!(crate::verify_jwt_svid(&parts.join("."), &bundle, "openshell").is_none());
+    }
     #[test]
     fn permanent_identity_failures_are_distinct_from_connection_failures() {
         assert_eq!(

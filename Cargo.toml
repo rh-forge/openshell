@@ -14,7 +14,8 @@ repository = "https://github.com/ai-openshell/openshell"
 
 [workspace.dependencies]
 # Product backend selection. Consumer crates inherit this choice.
-openshell-crypto = { path = "crates/openshell-crypto", default-features = false, features = ["aws-lc"] }
+# Forge: platform (system) OpenSSL only; AWS-LC is not built into any binary.
+openshell-crypto = { path = "crates/openshell-crypto", default-features = false, features = ["openssl"] }
 # Async runtime
 tokio = { version = "1.53.3", features = ["full"] }
 
@@ -74,7 +75,7 @@ opentelemetry-proto = { version = "0.33", default-features = false, features = [
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-http = { version = "0.33", default-features = false }
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "gzip-tonic", "tls-aws-lc", "tls-roots", "trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "gzip-tonic", "tls-provider-agnostic", "tls-roots", "trace"] }
 tracing-opentelemetry = { version = "0.34", default-features = false, features = ["tracing-log"] }
 
 # Metrics
@@ -115,8 +116,10 @@ stacker = "0.1.25"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-native-roots-no-provider"] }
 
 # AWS SDK
-aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
-aws-sdk-sts = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
+# No default-https-client: that client is rustls-on-AWS-LC. openshell-credential-issuer
+# supplies an HTTP client over the selected (OpenSSL) rustls provider.
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+aws-sdk-sts = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 # WebSocket
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
@@ -130,8 +133,11 @@ rand = "0.9"
 jsonwebtoken = { version = "10", default-features = false, features = ["use_pem"] }
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.3"
+# Declared for openshell-crypto's optional `aws-lc` backend; the forge build does not enable it.
 aws-lc-rs = "1.16"
-spiffe = { version = "0.15", default-features = false, features = ["workload-api-jwt", "jwt-verify-aws-lc-rs", "tracing"] }
+# No jwt-verify-* backend: JWT-SVIDs are verified through openshell-crypto's
+# jsonwebtoken provider (system OpenSSL), see openshell-spire.
+spiffe = { version = "0.15", default-features = false, features = ["workload-api-jwt", "tracing"] }
 
 # Filesystem embedding
 include_dir = "0.7"

@@ -38,7 +38,7 @@ ARG RUST_SHA256_AARCH64=094c9c36531911c5cc7dd6ab2d3069ab8dcd744d6239b0bda1387b24
 
 RUN dnf install -y --nodocs --setopt=install_weak_deps=0 \
         gcc gcc-c++ make cmake \
-        openssl-devel git-core clang-devel xz \
+        openssl-devel pkgconf-pkg-config git-core clang-devel xz \
         gcc-toolset-14 gcc-toolset-14-gcc-c++ \
     && dnf clean all
 
@@ -98,7 +98,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry,id=odh-openshell-gateway-reg
     --mount=type=cache,target=/build/target,id=odh-openshell-gateway-target \
     VER="${OPENSHELL_VERSION#v}" \
     && if [ -n "$VER" ]; then export OPENSHELL_GIT_VERSION="$VER"; fi \
-    && Z3_SYS_BUNDLED_DIR_OVERRIDE=/tmp/z3-src \
+    && Z3_SYS_BUNDLED_DIR_OVERRIDE=/tmp/z3-src OPENSSL_NO_VENDOR=1 \
     cargo build --release --locked \
         --package openshell-gateway \
         --no-default-features \
@@ -111,7 +111,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry,id=odh-openshell-gateway-reg
 # ---------------------------------------------------------------------------
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8@sha256:7fbeae18dc9476399f565e68255f602a3374ea8614ba3d14843565131a13ff93
 
-RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 ca-certificates \
+# Platform OpenSSL: the gateway links libssl/libcrypto dynamically (rustls on
+# the system-OpenSSL provider; no AWS-LC), so FIPS mode and crypto-policies
+# come from this image's openssl-libs.
+RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 ca-certificates openssl-libs \
     && microdnf clean all
 
 COPY --from=builder --chmod=0555 \

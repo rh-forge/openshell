@@ -167,6 +167,13 @@ impl Default for CryptoContext {
     }
 }
 
+#[cfg(all(feature = "openssl", not(feature = "aws-lc")))]
+impl Default for CryptoContext {
+    fn default() -> Self {
+        openssl_context().clone()
+    }
+}
+
 struct DefaultContext {
     context: CryptoContext,
     explicit: bool,
@@ -177,7 +184,19 @@ pub(crate) fn explicitly_selected() -> bool {
     DEFAULT.get().is_some_and(|selected| selected.explicit)
 }
 
-/// Application default, initialized lazily to AWS-LC unless selected before first use.
+/// Process-wide system-OpenSSL context.
+///
+/// Every caller receives a clone of the same context, so installing it more
+/// than once (or after it became the lazy default) is idempotent.
+#[cfg(feature = "openssl")]
+#[must_use]
+pub fn openssl_context() -> &'static CryptoContext {
+    static OPENSSL: OnceLock<CryptoContext> = OnceLock::new();
+    OPENSSL.get_or_init(|| CryptoContext::new(Box::new(OpenSsl)))
+}
+
+/// Application default, initialized lazily unless selected before first use:
+/// to AWS-LC when that backend is built, otherwise to system OpenSSL.
 #[must_use]
 pub fn default_context() -> &'static CryptoContext {
     #[cfg(feature = "aws-lc")]
@@ -189,7 +208,16 @@ pub fn default_context() -> &'static CryptoContext {
             })
             .context
     }
-    #[cfg(not(feature = "aws-lc"))]
+    #[cfg(all(feature = "openssl", not(feature = "aws-lc")))]
+    {
+        &DEFAULT
+            .get_or_init(|| DefaultContext {
+                context: openssl_context().clone(),
+                explicit: false,
+            })
+            .context
+    }
+    #[cfg(not(any(feature = "aws-lc", feature = "openssl")))]
     {
         &DEFAULT
             .get()
@@ -215,6 +243,66 @@ pub fn install_default_context(context: CryptoContext) -> Result<(), CryptoError
         }
         Err(_) => Err(CryptoError::ProviderConflict),
     }
+}
+
+/// Select system OpenSSL for every crypto path a process can reach.
+///
+/// Call first thing in `main`, before any client, listener, or JWT use:
+///
+/// * installs [`openssl_context`] as the application context (first-party
+///   hashing, randomness, AEAD, PKI, and the facade TLS builders);
+/// * installs its Rustls provider (`rustls-openssl`) as the Rustls process
+///   default. Dependency-owned clients built with `ClientConfig::builder()` /
+///   `ServerConfig::builder()` (tonic, kube, sqlx, hyper-rustls, reqwest,
+///   tokio-tungstenite) use that default; the Forge build compiles Rustls
+///   without a built-in provider, so nothing else can be picked up;
+/// * installs the OpenSSL jsonwebtoken provider.
+///
+/// Idempotent within a process. Fails with [`CryptoError::ProviderConflict`]
+/// if a different application context or Rustls process provider was
+/// installed first.
+#[cfg(feature = "openssl")]
+pub fn install_openssl_process_defaults() -> Result<(), CryptoError> {
+    install_default_context(openssl_context().clone())?;
+    let ours = openssl_context().backend().tls_provider();
+    if rustls::crypto::CryptoProvider::install_default(ours.clone()).is_err() {
+        let installed =
+            rustls::crypto::CryptoProvider::get_default().ok_or(CryptoError::ProviderConflict)?;
+        if !is_same_tls_provider(installed, &ours) {
+            return Err(CryptoError::ProviderConflict);
+        }
+    }
+    // jsonwebtoken is built without a native backend here, so the only
+    // possible installer is this crate, which installs the default context's
+    // (OpenSSL) provider. A `false` therefore means "already installed".
+    install_jwt_provider();
+    Ok(())
+}
+
+/// Providers are compared by their static randomness and key-loading
+/// implementations, which identify the backing crypto library.
+#[cfg(feature = "openssl")]
+fn is_same_tls_provider(
+    left: &rustls::crypto::CryptoProvider,
+    right: &rustls::crypto::CryptoProvider,
+) -> bool {
+    std::ptr::addr_eq(left.secure_random, right.secure_random)
+        && std::ptr::addr_eq(left.key_provider, right.key_provider)
+}
+
+/// Whether `provider` is the system-OpenSSL (`rustls-openssl`) provider.
+#[cfg(feature = "openssl")]
+#[must_use]
+pub fn is_openssl_tls_provider(provider: &rustls::crypto::CryptoProvider) -> bool {
+    is_same_tls_provider(provider, &openssl_context().backend().tls_provider())
+}
+
+/// Whether the Rustls process default is the system-OpenSSL provider.
+#[cfg(feature = "openssl")]
+#[must_use]
+pub fn rustls_process_default_is_openssl() -> bool {
+    rustls::crypto::CryptoProvider::get_default()
+        .is_some_and(|installed| is_openssl_tls_provider(installed))
 }
 
 /// Fill bytes using the application backend.

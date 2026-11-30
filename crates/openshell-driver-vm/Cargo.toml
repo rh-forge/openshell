@@ -54,7 +54,11 @@ openshell-crypto = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-oci-client = { version = "0.16", optional = true }
+# No TLS feature: `rustls-tls` selects rustls-on-AWS-LC.
+oci-client = { version = "0.16", optional = true, default-features = false }
+# oci-client's reqwest 0.13: TLS through Rustls without a built-in provider
+# (system OpenSSL, installed at startup) instead of `rustls` (AWS-LC).
+reqwest-oci = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 libc = "0.2"
 rustix = { workspace = true, features = ["fs"] }
 libloading = { version = "0.8", optional = true }
@@ -79,6 +83,7 @@ compute-driver = [
     "dep:miette",
     "dep:nix",
     "dep:oci-client",
+    "dep:reqwest-oci",
     "dep:openshell-otel",
     "openshell-core/otel",
     "dep:openshell-policy",

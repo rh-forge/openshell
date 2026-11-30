@@ -1,5 +1,24 @@
 # Cryptography and FIPS
 
+> **Forge build (rh-forge fork).** The workspace selects the `openssl` backend
+> (`openshell-crypto` default feature `openssl`; `aws-lc` is not enabled) and
+> `cargo tree -i aws-lc-rs` / `-i aws-lc-sys` is empty for the gateway,
+> supervisor, sandbox runtime and CLI. Every binary calls
+> `install_openssl_process_defaults()` first in `main`, which installs the
+> OpenSSL context, the `rustls-openssl` provider as the Rustls process default
+> (Rustls is built without a native provider, so tonic, kube, sqlx,
+> hyper-rustls, reqwest and tokio-tungstenite can only use it) and the OpenSSL
+> jsonwebtoken provider. Dependency-owned paths were moved off AWS-LC:
+> JWT-SVID verification runs through `openshell_spire::verify_jwt_svid`
+> (jsonwebtoken on OpenSSL) instead of a `spiffe` `jwt-verify-*` backend; the
+> AWS SDK uses `reqwest` over the process provider instead of
+> `default-https-client`; OTLP/tonic use `tls-provider-agnostic`. `russh` has
+> no OpenSSL backend and uses `ring` for SSH transport ciphers (plus its
+> RustCrypto dependencies), as before for its non-cipher primitives.
+> The gateway, supervisor and CLI images link the platform `openssl-libs`
+> dynamically; the fully-static sandbox runtime links a static OpenSSL built
+> from the matching upstream release (no FIPS provider).
+
 OpenShell routes first-party security-sensitive cryptography through
 `openshell-crypto`. The workspace selects AWS-LC as the production backend.
 The opt-in `openssl` feature supplies a system-OpenSSL backend for explicit

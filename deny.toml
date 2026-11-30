@@ -71,8 +71,8 @@ external-default-features = "allow"
 
 [[bans.deny]]
 name = "ring"
-wrappers = ["rustls", "rustls-webpki"]
-reason = "Use the selected crypto backend instead. These wrappers are allowed for z3-sys's prebuilt archive downloader."
+wrappers = ["russh", "rustls", "rustls-webpki"]
+reason = "Use the selected crypto backend instead. rustls/rustls-webpki are allowed for z3-sys's prebuilt archive downloader; russh (SSH transport ciphers) has no OpenSSL backend and must not use AWS-LC in the forge build."
 
 [[bans.deny]]
 name = "stacker"
@@ -86,7 +86,6 @@ wrappers = [
     "jsonwebtoken",
     "openshell-crypto",
     "rcgen",
-    "russh",
     "rustls",
     "rustls-webpki",
 ]

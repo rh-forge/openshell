@@ -15,3 +15,10 @@ artifacts:
   - download_url: https://static.rust-lang.org/dist/rust-1.95.0-aarch64-unknown-linux-gnu.tar.xz
     checksum: "sha256:094c9c36531911c5cc7dd6ab2d3069ab8dcd744d6239b0bda1387b243dfc391e"
     filename: rust-1.95.0-aarch64-unknown-linux-gnu.tar.xz
+
+  # OpenSSL source for the static libssl.a/libcrypto.a the fully-static
+  # sandbox runtime links (UBI ships no static OpenSSL). Same upstream release
+  # as the UBI openssl-libs in rpms.lock.yaml.
+  - download_url: https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+    checksum: "sha256:603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+    filename: openssl-3.5.9.tar.gz

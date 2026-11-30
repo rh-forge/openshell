@@ -4,8 +4,6 @@
 use std::sync::Arc;
 
 #[cfg(feature = "openssl")]
-use openshell_crypto::{CryptoContext, OpenSsl};
-#[cfg(feature = "openssl")]
 use std::sync::Once;
 
 // The context-selection test uses only the backend-neutral handshake helper.
@@ -19,7 +17,8 @@ pub fn init_openssl() {
         rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .unwrap();
-        openshell_crypto::install_default_context(CryptoContext::new(Box::new(OpenSsl))).unwrap();
+        openshell_crypto::install_default_context(openshell_crypto::openssl_context().clone())
+            .unwrap();
     });
 }
 

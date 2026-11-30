@@ -16,6 +16,8 @@ openshell-spiffe = { path = "../openshell-spiffe" }
 openshell-crypto = { workspace = true }
 async-trait = "0.1"
 http = { workspace = true }
+jsonwebtoken = { workspace = true }
+serde_json = { workspace = true }
 prost = { workspace = true }
 spiffe = { workspace = true, features = ["workload-api-x509"] }
 tokio = { workspace = true }

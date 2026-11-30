@@ -3,7 +3,7 @@
 
 #![cfg(feature = "openssl")]
 
-use openshell_crypto::{CryptoBackend, CryptoContext, CryptoError, OpenSsl, ProtocolBackend, tls};
+use openshell_crypto::{CryptoBackend, CryptoError, OpenSsl, ProtocolBackend, tls};
 use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -61,7 +61,7 @@ fn unavailable_provider_fails_without_fallback() {
 #[ignore = "run in a subprocess with deliberately unavailable OpenSSL algorithms"]
 fn unavailable_provider_child() {
     assert_eq!(std::env::var("OPENSHELL_TEST_UNAVAILABLE").unwrap(), "1");
-    openshell_crypto::install_default_context(CryptoContext::new(Box::new(OpenSsl))).unwrap();
+    openshell_crypto::install_default_context(openshell_crypto::openssl_context().clone()).unwrap();
     assert_eq!(
         openshell_crypto::sha256(b"message"),
         Err(CryptoError::Operation)

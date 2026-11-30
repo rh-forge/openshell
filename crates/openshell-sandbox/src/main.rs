@@ -1813,6 +1813,8 @@ fn run_boundary(_bootstrap: &Path, _log_level: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))?;
     let raw_args = std::env::args().collect::<Vec<_>>();
     if raw_args.get(1).map(String::as_str) == Some(COPY_SELF_SUBCOMMAND) {
         let dest = raw_args.get(2).ok_or_else(|| {

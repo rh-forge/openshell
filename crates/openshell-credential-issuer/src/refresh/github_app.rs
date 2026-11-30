@@ -596,13 +596,14 @@ mod tests {
     #[tokio::test]
     async fn github_app_reports_untrusted_tls_without_exposing_request_material() {
         openshell_crypto::tls::ensure_default_provider();
-        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate =
+            openshell_crypto::pki::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![certificate.cert.der().clone()],
                 rustls::pki_types::PrivateKeyDer::Pkcs8(
-                    certificate.signing_key.serialize_der().into(),
+                    certificate.key_pair.serialize_der().unwrap().into(),
                 ),
             )
             .unwrap();

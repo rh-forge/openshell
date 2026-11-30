@@ -21,6 +21,9 @@ openshell-driver-vault = { path = "../openshell-driver-vault" }
 async-trait = "0.1"
 aws-config = { workspace = true }
 aws-sdk-sts = { workspace = true }
+aws-smithy-runtime-api = { version = "1", features = ["client", "http-1x"] }
+aws-smithy-types = "1"
+http = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

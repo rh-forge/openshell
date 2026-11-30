@@ -605,6 +605,8 @@ async fn connect_to_gateway(name: &str, endpoint: &str) -> Result<(Channel, Edge
 /// may still require them alongside the bearer token), falls back to CA-only
 /// or system roots.
 async fn build_oidc_channel(name: &str, endpoint: &str) -> Result<Channel> {
+    // Tonic builds its Rustls config from the process default provider.
+    openshell_crypto::tls::ensure_default_provider();
     let mtls_dir = gateway_mtls_dir(name);
 
     let tls_config = mtls_dir.as_ref().map_or_else(
@@ -640,6 +642,7 @@ async fn build_oidc_channel(name: &str, endpoint: &str) -> Result<Channel> {
 
 /// Build a gRPC channel using mTLS client certificates.
 async fn build_mtls_channel(name: &str, endpoint: &str) -> Result<Channel> {
+    openshell_crypto::tls::ensure_default_provider();
     let mtls_dir = gateway_mtls_dir(name)
         .ok_or_else(|| miette::miette!("cannot determine config directory for gateway {name}"))?;
 

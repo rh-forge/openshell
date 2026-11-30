@@ -3149,8 +3149,9 @@ mod tests {
         let state_parent = tempfile::tempdir().unwrap();
         let state_home = state_parent.path().join("not-created");
         let source = source_home.path().join("destination-ca.pem");
-        let certificate = rcgen::generate_simple_self_signed(vec!["destination.example".into()])
-            .expect("test certificate");
+        let certificate =
+            openshell_crypto::pki::generate_simple_self_signed(vec!["destination.example".into()])
+                .expect("test certificate");
         std::fs::write(&source, certificate.cert.pem()).unwrap();
         let config = config_home.path().join("gateway.toml");
         std::fs::write(
@@ -3975,8 +3976,9 @@ require_client_auth = true
             EnvVarGuard::remove("OPENSHELL_COMPUTE_DRIVER")
         };
 
-        let certificate = rcgen::generate_simple_self_signed(vec!["destination.example".into()])
-            .expect("test certificate");
+        let certificate =
+            openshell_crypto::pki::generate_simple_self_signed(vec!["destination.example".into()])
+                .expect("test certificate");
         let source = source_dir.path().join("destination-ca.pem");
         std::fs::write(&source, certificate.cert.pem()).unwrap();
         let config_path = config_dir.path().join("gateway.toml");
@@ -4041,7 +4043,8 @@ require_client_auth = true
         let _config = EnvVarGuard::set("XDG_CONFIG_HOME", root.path().to_str().unwrap());
         let _legacy = EnvVarGuard::remove("OPENSHELL_DRIVERS");
         let certificate =
-            rcgen::generate_simple_self_signed(vec!["destination.example".into()]).unwrap();
+            openshell_crypto::pki::generate_simple_self_signed(vec!["destination.example".into()])
+                .unwrap();
         let ca = root.path().join("global-ca.pem");
         std::fs::write(&ca, certificate.cert.pem()).unwrap();
         let valid_legacy = format!("'{}'", ca.display());
@@ -4135,8 +4138,9 @@ require_client_auth = true
         let _state = EnvVarGuard::set("XDG_STATE_HOME", state.path().to_str().unwrap());
         let _config = EnvVarGuard::set("XDG_CONFIG_HOME", config_dir.path().to_str().unwrap());
 
-        let certificate = rcgen::generate_simple_self_signed(vec!["destination.example".into()])
-            .expect("test certificate");
+        let certificate =
+            openshell_crypto::pki::generate_simple_self_signed(vec!["destination.example".into()])
+                .expect("test certificate");
         let source = source_dir.path().join("destination-ca.pem");
         std::fs::write(&source, certificate.cert.pem()).unwrap();
         let config_path = config_dir.path().join("gateway.toml");

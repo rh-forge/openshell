@@ -498,6 +498,7 @@ fn validate_main_exit_marker(marker: Option<&Path>) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    openshell_supervisor::install_crypto()?;
     let raw_args = std::env::args().collect::<Vec<_>>();
     if raw_args.get(1).map(String::as_str) == Some(DEBUG_RPC_SUBCOMMAND) {
         let runtime = tokio::runtime::Builder::new_current_thread()

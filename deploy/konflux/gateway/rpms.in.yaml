@@ -36,11 +36,13 @@ packages:
   - gcc-toolset-14-gcc-c++
   # Build stage: z3-sys bindgen needs libclang
   - clang-devel
-  # Build stage: other
+  # Build stage: other (system OpenSSL)
   - openssl-devel
+  - pkgconf-pkg-config
   - git-core
   # Runtime stage
   - ca-certificates
+  - openssl-libs
 arches:
   - x86_64
   - aarch64

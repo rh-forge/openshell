@@ -11,11 +11,12 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Only this feature selects the default backend. With defaults disabled an
-# embedder must install its backend before any crypto operation.
-default = ["aws-lc"]
+# Forge: system OpenSSL is the default (and only shipped) backend. With only
+# `openssl` enabled, `OpenSsl` is the lazy application default; binaries still
+# install it explicitly at startup (`install_openssl_process_defaults`).
+default = ["openssl"]
 aws-lc = ["dep:aws-lc-rs", "rustls/aws_lc_rs", "rcgen/aws_lc_rs", "jsonwebtoken/aws_lc_rs", "tonic?/tls-aws-lc", "kube?/aws-lc-rs", "sqlx?/tls-rustls-aws-lc-rs"]
-# Makes OpenSsl available for explicit context selection; does not change defaults.
+# System OpenSSL backend. It is the application default unless `aws-lc` is also enabled.
 openssl = ["dep:openssl", "dep:rustls-openssl", "dep:jsonwebtoken-openssl", "dep:zeroize"]
 tls-tonic = ["dep:tonic"]
 tls-kube = ["dep:kube", "dep:k8s-openapi"]

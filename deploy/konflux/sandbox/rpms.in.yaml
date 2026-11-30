@@ -35,8 +35,15 @@ packages:
   # Build stage: Rust compilation (rustup provides rust/cargo)
   - gcc-c++
   - cmake
-  - openssl-devel
   - git-core
+  # Build stage: static OpenSSL from source (UBI ships no libssl.a/libcrypto.a)
+  - perl-interpreter
+  - perl-FindBin
+  - perl-IPC-Cmd
+  - perl-File-Compare
+  - perl-File-Copy
+  - perl-lib
+  - perl-Time-Piece
   # Runtime stage: network enforcement
   - nftables
   - iptables-nft

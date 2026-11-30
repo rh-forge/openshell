@@ -1038,7 +1038,7 @@ async fn suspend_signal_exits_without_terminating_boundary() {
         return;
     };
 
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    openshell_crypto::tls::ensure_default_provider();
     let root = PathBuf::from(root);
     let rules = root.join("policy.rego");
     let data = root.join("policy.yaml");

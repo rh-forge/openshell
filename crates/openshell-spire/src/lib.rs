@@ -5,6 +5,36 @@
 
 mod broker;
 
+/// Offline JWT-SVID validation against a set of SPIFFE JWT bundles.
+///
+/// Same policy as `spiffe::JwtSvid::parse_and_validate`, but the signature is
+/// checked through `openshell-crypto`'s jsonwebtoken provider (system OpenSSL)
+/// instead of a `spiffe` `jwt-verify-*` backend (AWS-LC or RustCrypto): the
+/// SPIFFE header/claim shape (`typ`, SPIFFE `alg` set, `kid`, SPIFFE ID `sub`,
+/// `exp`) is checked by the untrusted parse; the authority named by `kid` must
+/// be in the bundle of the subject's trust domain and verify the signature,
+/// with `exp` (no leeway) and `aud` enforced. Returns `None` on any failure.
+#[must_use]
+pub fn verify_jwt_svid(
+    token: &str,
+    bundles: &spiffe::JwtBundleSet,
+    audience: &str,
+) -> Option<spiffe::JwtSvid> {
+    let untrusted: spiffe::JwtSvid = token.parse().ok()?;
+    let bundle = bundles.get(untrusted.spiffe_id().trust_domain())?;
+    let authority = bundle.find_jwt_authority(untrusted.key_id())?;
+    let header = jsonwebtoken::decode_header(token).ok()?;
+    let jwk: jsonwebtoken::jwk::Jwk = serde_json::from_slice(authority.jwk_json()).ok()?;
+    let key = jsonwebtoken::DecodingKey::from_jwk(&jwk).ok()?;
+    let mut validation = jsonwebtoken::Validation::new(header.alg);
+    validation.validate_exp = true;
+    validation.leeway = 0;
+    validation.set_required_spec_claims(&["exp", "sub", "aud"]);
+    validation.set_audience(&[audience]);
+    openshell_crypto::jwt::decode::<serde_json::Value>(token, &key, &validation).ok()?;
+    Some(untrusted)
+}
+
 use openshell_core::config::SpiffeBrokerConfig;
 use openshell_core::token_grant_failure::{
     TokenGrantFailure, TokenGrantFailureKind, TokenGrantStage,

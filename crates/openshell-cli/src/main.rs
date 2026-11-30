@@ -2799,6 +2799,8 @@ fn run_main() -> Result<()> {
 
 #[allow(clippy::large_stack_frames)] // CLI dispatch holds many futures; run on an expanded Windows stack.
 async fn run_async() -> Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))?;
     CompleteEnv::with_factory(Cli::command).complete();
 
     let cli = Cli::parse();

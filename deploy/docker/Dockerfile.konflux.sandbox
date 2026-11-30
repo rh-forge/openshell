@@ -9,7 +9,8 @@
 # image into each sandbox workload container (Alpine, Debian, distroless, UBI) so it MUST be a fully-static
 # binary. It is built against glibc with `-C target-feature=+crt-static`
 # using Red Hat's glibc-static package (CodeReady Builder), so the build has
-# no dependency on musl.
+# no dependency on musl, and links a static OpenSSL built below (crypto and
+# rustls run on OpenSSL; no AWS-LC).
 #
 # Requires prefetched dependencies via Hermeto (cargo, rpm, generic).
 # See deploy/konflux/ for prefetch configs.
@@ -29,8 +30,33 @@ ARG TARGETARCH
 RUN dnf install -y --nodocs --setopt=install_weak_deps=0 \
         gcc gcc-c++ make cmake \
         glibc-static \
-        openssl-devel git-core xz \
+        git-core xz \
+        perl-interpreter perl-FindBin perl-IPC-Cmd perl-File-Compare \
+        perl-File-Copy perl-lib perl-Time-Piece \
     && dnf clean all
+
+# Static OpenSSL. RHEL/UBI ship no libssl.a/libcrypto.a, so the static
+# libraries are built here from the upstream release that matches the UBI
+# openssl-libs version (3.5.9; keep in step with the rpms.lock.yaml carry).
+# `no-module` builds the default/legacy providers in; the FIPS provider is a
+# loadable module and is therefore not available to this binary.
+# `--openssldir` points at a path that does not exist in workload images, so
+# a workload's own openssl.cnf (which may carry distro-specific directives)
+# is never loaded by the sandbox runtime.
+ARG OPENSSL_VERSION=3.5.9
+RUN mkdir -p /tmp/openssl-src \
+    && tar xzf /cachi2/output/deps/generic/openssl-${OPENSSL_VERSION}.tar.gz -C /tmp/openssl-src --strip-components=1 \
+    && cd /tmp/openssl-src \
+    && ./Configure no-shared no-module no-tests no-docs \
+        --prefix=/opt/openssl-static --libdir=lib \
+        --openssldir=/opt/openshell/openssl \
+    && make -j"$(nproc)" build_libs \
+    && make install_dev \
+    && cd / && rm -rf /tmp/openssl-src
+
+ENV OPENSSL_DIR=/opt/openssl-static \
+    OPENSSL_STATIC=1 \
+    OPENSSL_NO_VENDOR=1
 
 # Extract the Rust toolchain (GNU target) and record the target triple. The
 # GNU rust-std shipped with the toolchain is reused; no musl std is needed.

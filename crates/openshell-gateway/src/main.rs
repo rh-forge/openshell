@@ -3,6 +3,7 @@
 
 #[tokio::main]
 async fn main() -> miette::Result<()> {
+    openshell_gateway::install_crypto()?;
     openshell_server::cli::run_cli_with_compute_drivers(
         openshell_gateway::install_default_compute_drivers(),
     )

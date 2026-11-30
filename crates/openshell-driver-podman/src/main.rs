@@ -213,6 +213,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))?;
     let args = Args::parse();
     let _tracing = openshell_otel::install_driver_tracing(
         openshell_driver_podman::otel_tracing::TRACING,

@@ -487,8 +487,9 @@ async fn mint_aws_sts_assume_role(state: &MintRequest) -> Result<MintedCredentia
         material_value(&state.material, &["aws_region"]).unwrap_or_else(|| "us-east-1".to_string());
 
     let region_provider = aws_sdk_sts::config::Region::new(region);
-    let mut config_loader =
-        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(region_provider);
+    let mut config_loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
+        .region(region_provider)
+        .http_client(super::aws_http::client());
 
     // Explicit source credentials are all-or-nothing. A lone key must not
     // silently fall through to the gateway's ambient identity (CWE-20): the

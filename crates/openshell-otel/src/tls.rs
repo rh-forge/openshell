@@ -173,6 +173,8 @@ impl OtlpTls {
     /// The settings as a tonic channel TLS configuration.
     #[must_use]
     pub fn grpc_config(&self) -> ClientTlsConfig {
+        // Tonic builds its Rustls config from the process default provider.
+        openshell_crypto::tls::ensure_default_provider();
         // Tonic trusts nothing by default, so enable the platform roots.
         let config = self.ca_pem.as_ref().map_or_else(
             || ClientTlsConfig::new().with_enabled_roots(),

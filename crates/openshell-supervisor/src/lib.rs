@@ -33,6 +33,16 @@ pub mod shared_host;
 #[path = "../../../tests/support/environment.rs"]
 mod test_environment;
 
+/// Select system OpenSSL for all crypto in this process.
+///
+/// Covers the first-party facade, the Rustls process default used by
+/// tonic/kube/sqlx/hyper-rustls/reqwest, and jsonwebtoken. `main` calls this
+/// before anything else.
+pub fn install_crypto() -> Result<()> {
+    openshell_crypto::install_openssl_process_defaults()
+        .map_err(|error| miette::miette!("failed to select system OpenSSL crypto: {error}"))
+}
+
 use config_runtime::{agent_proposals_enabled_from_settings, run_policy_poll_loop};
 use miette::{IntoDiagnostic, Result, WrapErr};
 use std::future::Future;
