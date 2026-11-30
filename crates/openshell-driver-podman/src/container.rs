@@ -1771,6 +1771,19 @@ pub fn build_isolation_specs(
     supervisor.portmappings.clear();
     supervisor.devices = None;
     supervisor.image_volumes.clear();
+    // The supervisor cannot reach the workload's /proc/<pid>/root from its own
+    // PID and mount namespaces. Give it a read-only view of the workload image
+    // so policy binary symlinks (e.g. /usr/bin/node -> node-26) resolve to the
+    // canonical paths the sandbox runtime reports.
+    supervisor.image_volumes.push(ImageVolume {
+        source: input.image.id.clone(),
+        destination: openshell_core::sandbox_env::WORKLOAD_ROOTFS_MOUNT.into(),
+        rw: false,
+    });
+    supervisor.env.insert(
+        openshell_core::sandbox_env::WORKLOAD_ROOTFS.into(),
+        openshell_core::sandbox_env::WORKLOAD_ROOTFS_MOUNT.into(),
+    );
     supervisor.volumes = vec![NamedVolume {
         name: channel,
         dest: crate::isolation::CHANNEL_ROOT.into(),
@@ -2269,6 +2282,29 @@ mod tests {
                 .contains(&"nocopy".into())
         );
         assert_eq!(specs.supervisor.entrypoint, vec!["/openshell-supervisor"]);
+        // Read-only workload image root for policy binary symlink resolution;
+        // the workload itself gets no such mount.
+        assert_eq!(specs.supervisor.image_volumes.len(), 1);
+        assert_eq!(
+            specs.supervisor.image_volumes[0].source,
+            specs.workload.image
+        );
+        assert_eq!(
+            specs.supervisor.image_volumes[0].destination,
+            openshell_core::sandbox_env::WORKLOAD_ROOTFS_MOUNT
+        );
+        assert!(!specs.supervisor.image_volumes[0].rw);
+        assert_eq!(
+            specs
+                .supervisor
+                .env
+                .get(openshell_core::sandbox_env::WORKLOAD_ROOTFS)
+                .map(String::as_str),
+            Some(openshell_core::sandbox_env::WORKLOAD_ROOTFS_MOUNT)
+        );
+        assert!(specs.workload.image_volumes.iter().all(|volume| {
+            volume.destination != openshell_core::sandbox_env::WORKLOAD_ROOTFS_MOUNT
+        }));
         assert_eq!(
             specs
                 .supervisor

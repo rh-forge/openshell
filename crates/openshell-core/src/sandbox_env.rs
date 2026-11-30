@@ -373,6 +373,18 @@ impl MainProcessConfig {
     }
 }
 
+/// Read-only view of the workload image's root filesystem for a supervisor.
+///
+/// Set for a supervisor in its own container. The supervisor then resolves policy binary
+/// symlinks (e.g. `/usr/bin/node` -> `/usr/bin/node-26`) against this
+/// directory instead of `/proc/<entrypoint pid>/root`, which a supervisor in
+/// its own PID and mount namespace cannot reach.
+pub const WORKLOAD_ROOTFS: &str = "OPENSHELL_WORKLOAD_ROOTFS";
+
+/// Where container drivers mount the workload image into the supervisor
+/// container for [`WORKLOAD_ROOTFS`].
+pub const WORKLOAD_ROOTFS_MOUNT: &str = "/opt/openshell/workload-rootfs";
+
 /// Deployment-controlled telemetry toggle propagated to the sandbox supervisor.
 pub const TELEMETRY_ENABLED: &str = "OPENSHELL_TELEMETRY_ENABLED";
 

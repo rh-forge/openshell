@@ -757,6 +757,9 @@ fn main() -> Result<()> {
                         enabled: ocsf_enabled,
                     },
                 );
+                // Before any policy engine is built: a dedicated supervisor
+                // container resolves binary symlinks in the workload image.
+                openshell_supervisor::configure_workload_root_from_env();
                 let result = Box::pin(openshell_supervisor::run_sandbox_with_backend(
                     backend_setup.as_ref(),
                     config,

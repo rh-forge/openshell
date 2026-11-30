@@ -33,6 +33,39 @@ pub mod shared_host;
 #[path = "../../../tests/support/environment.rs"]
 mod test_environment;
 
+/// Resolve policy binary symlinks against the workload image root the driver
+/// mounted into this (separate) supervisor container, when it set
+/// `OPENSHELL_WORKLOAD_ROOTFS`.
+///
+/// A supervisor in its own container cannot reach the workload's
+/// `/proc/<pid>/root`, so without this a policy naming `/usr/bin/node` never
+/// matches the canonical `/usr/bin/node-26` the sandbox reports. Returns the
+/// selected root.
+pub fn configure_workload_root_from_env() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os(openshell_core::sandbox_env::WORKLOAD_ROOTFS)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)?;
+    if !root.is_dir() {
+        tracing::warn!(
+            workload_root = %root.display(),
+            "Workload root filesystem is not mounted; policy binary symlinks will be matched literally"
+        );
+        return None;
+    }
+    if !openshell_policy_runtime_interface::binary_resolution::set_workload_root(root.clone()) {
+        tracing::warn!(
+            workload_root = %root.display(),
+            "A different workload root was already selected; ignoring"
+        );
+        return None;
+    }
+    tracing::info!(
+        workload_root = %root.display(),
+        "Resolving policy binary symlinks against the workload image root"
+    );
+    Some(root)
+}
+
 use config_runtime::{agent_proposals_enabled_from_settings, run_policy_poll_loop};
 use miette::{IntoDiagnostic, Result, WrapErr};
 use std::future::Future;
