@@ -129,8 +129,12 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
         }
     }
 
-    /// Return connection intent, refreshing only expired policy-backed mappings.
-    /// The caller must still authorize the process and pin the current mapping.
+    /// Return connection intent, refreshing only expired policy-backed mappings
+    /// and mappings published under an older policy generation. A refresh is
+    /// accepted only when it yields the same synthetic address in the current
+    /// generation, so a reload that changed or removed the endpoint contract
+    /// still fails closed. The caller must still authorize the process and pin
+    /// the current mapping.
     pub(crate) async fn lookup_for_connect(
         &self,
         address: IpAddr,
@@ -142,7 +146,7 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
                 .lookup_intent(address, port, generation, Instant::now())
         };
         match lookup() {
-            Err(MappingLookupError::Expired) => {}
+            Err(MappingLookupError::Expired | MappingLookupError::StalePolicy) => {}
             result => return result.map_err(Into::into),
         }
         let record = self.store.expired_for_connect(address, port, generation)?;
@@ -157,7 +161,7 @@ impl<R: TrustedResolver> PolicyDnsService<R> {
             .clone();
         let mut failed_at = refresh.lock().await;
         match lookup() {
-            Err(MappingLookupError::Expired) => {}
+            Err(MappingLookupError::Expired | MappingLookupError::StalePolicy) => {}
             result => return result.map_err(Into::into),
         }
         if self.policy.current_generation() != generation {
@@ -1021,6 +1025,73 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
                 "{case}: {result:?}"
             );
             assert_eq!(service.resolver.calls.load(Ordering::SeqCst), 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_reload_recovers_only_an_unchanged_synthetic_mapping() {
+        // A workload resolves, a reload (e.g. a credential refresh) advances
+        // the policy generation, then the workload connects to the live
+        // synthetic address it was handed before the reload.
+        let changed_contract = BASE_POLICY.replace(
+            "- { host: db.example, port: 5432, protocol: tcp }",
+            "- { host: db.example, port: 5432, protocol: tcp, allowed_ips: [8.8.8.0/24] }",
+        );
+        for (case, reloaded, recovers) in [
+            ("unchanged contract", BASE_POLICY, true),
+            ("changed contract", changed_contract.as_str(), false),
+            ("removed endpoint", "network_policies: {}\n", false),
+        ] {
+            let (opa, service) =
+                service_with_opa(BASE_POLICY, vec!["8.8.8.8".parse().unwrap()], None);
+            let answer = service
+                .answer_query("db.example", AddressFamily::Ipv4, Instant::now())
+                .await
+                .unwrap();
+            opa.reload(include_str!("../../data/sandbox-policy.rego"), reloaded)
+                .unwrap();
+            assert!(
+                opa.current_generation() > answer.policy_generation,
+                "{case}"
+            );
+
+            let result = service.lookup_for_connect(answer.address, 5432).await;
+            if recovers {
+                let mapping = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert_eq!(mapping.record.synthetic_address, answer.address);
+                assert_eq!(mapping.record.policy_generation, opa.current_generation());
+                assert_ne!(mapping.record.mapping_id, answer.mapping_id);
+                // Final authorization runs against the current generation.
+                service
+                    .store
+                    .lookup(
+                        answer.address,
+                        5432,
+                        opa.current_generation(),
+                        Instant::now(),
+                    )
+                    .unwrap();
+            } else {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ConnectLookupError::Mapping(MappingLookupError::StalePolicy))
+                    ),
+                    "{case}: {result:?}"
+                );
+                assert!(
+                    service
+                        .store
+                        .lookup(
+                            answer.address,
+                            5432,
+                            opa.current_generation(),
+                            Instant::now()
+                        )
+                        .is_err(),
+                    "{case}"
+                );
+            }
         }
     }
 
