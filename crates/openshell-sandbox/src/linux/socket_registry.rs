@@ -84,6 +84,9 @@ pub struct SocketEntry {
     metadata: SocketMetadata,
     state: SocketState,
     retained_preconnect: Option<OwnedFd>,
+    /// Task whose relay connect the broker completed but has not yet
+    /// reported. See [`SocketEntry::mark_connect_unreported`].
+    unreported_connect: Option<u32>,
 }
 
 impl SocketEntry {
@@ -124,7 +127,35 @@ impl SocketEntry {
             // should keep a listener alive after this transition.
             self.release_preconnect();
         }
+        self.unreported_connect = None;
         self.state = state;
+    }
+
+    /// Record that the broker connected this socket for `tid`'s notified
+    /// `connect` and has not yet delivered the success reply.
+    ///
+    /// A signal can interrupt the notified syscall after the broker connects
+    /// the shared socket but before the reply; the kernel then drops the
+    /// notification and restarts `connect` in the same task. That restart is
+    /// the same call, not a second connect, and must observe the success the
+    /// broker already committed instead of `EISCONN`.
+    pub fn mark_connect_unreported(&mut self, tid: u32) {
+        self.unreported_connect = Some(tid);
+    }
+
+    /// Forget an unreported connect once its reply was delivered or failed.
+    pub fn clear_unreported_connect(&mut self) {
+        self.unreported_connect = None;
+    }
+
+    /// Consume the unreported connect when `tid` is the task that issued it.
+    pub fn take_unreported_connect(&mut self, tid: u32) -> bool {
+        if self.unreported_connect == Some(tid) {
+            self.unreported_connect = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Close the temporary source descriptor after a connection or listen commits.
@@ -281,6 +312,7 @@ impl SocketRegistry {
                 metadata: tentative.metadata,
                 state,
                 retained_preconnect: retain_source.then_some(tentative.source),
+                unreported_connect: None,
             },
         );
         Ok(identity)

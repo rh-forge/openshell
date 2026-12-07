@@ -21,7 +21,7 @@ use crate::accept_errors::{
 };
 use crate::linux::seccomp_notify::{Notification, NotificationListener};
 use crate::linux::socket_registry::{
-    InetFamily, InetKind, SocketIdentity, SocketMetadata, SocketRegistry, SocketState,
+    InetFamily, InetKind, SocketEntry, SocketIdentity, SocketMetadata, SocketRegistry, SocketState,
 };
 use crate::linux::task_memory;
 use openshell_binary_identity::ProcfsIdentityResolver;
@@ -1005,13 +1005,18 @@ fn connect_socket(
         read_socket_addr(notification.tid, notification.args[1], notification.args[2])?;
     reject_protected_control_destination(destination, protected_control_port)?;
     let (kind, socket_identity, nonblocking, repeated) = {
-        let registry = lock(&registry);
-        let entry = registry.resolve(notification.tid, fd)?;
+        let mut registry = lock(&registry);
+        let entry = registry.resolve_mut(notification.tid, fd)?;
+        let repeated = if restarted_relay_connect(entry, notification.tid, destination) {
+            Some(0)
+        } else {
+            repeated_connect_outcome(entry.state(), entry.metadata().kind, destination)
+        };
         (
             entry.metadata().kind,
             entry.identity(),
             entry.metadata().nonblocking,
-            repeated_connect_outcome(entry.state(), entry.metadata().kind, destination),
+            repeated,
         )
     };
     match repeated {
@@ -1152,20 +1157,40 @@ fn connect_socket(
                         worker_listener.respond_errno(notification.id, tcp_denial_errno(reason));
                 }
                 TcpOpenDecision::RelayReady => {
-                    match worker_listener.validate_id(notification.id).and_then(|()| {
-                        establish_relay(
-                            &registry,
-                            notification.tid,
-                            fd,
-                            socket_identity,
-                            destination,
-                        )
-                    }) {
+                    match establish_relay(
+                        &registry,
+                        notification.tid,
+                        fd,
+                        socket_identity,
+                        destination,
+                        || worker_listener.validate_id(notification.id),
+                    ) {
                         Ok(stream) => {
-                            let result = worker_listener
-                                .respond_value(notification.id, 0)
-                                .map(|()| stream);
-                            let _ = relay_tx.send(result);
+                            #[cfg(test)]
+                            tests::before_relay_reply(&worker_listener, notification, destination);
+                            if let Err(error) = report_relay_connect(
+                                &registry,
+                                &worker_listener,
+                                notification,
+                                fd,
+                                socket_identity,
+                            ) {
+                                // The workload's socket is connected to this
+                                // relay either way: a restarted connect
+                                // observes the committed success, and a
+                                // workload that abandons the socket closes it,
+                                // which ends the relay. Dropping the stream
+                                // here would reset a connection the workload
+                                // is about to use.
+                                tracing::debug!(
+                                    tid = notification.tid,
+                                    %destination,
+                                    %error,
+                                    "sandbox relay connect reply was not delivered; \
+                                     keeping the committed relay"
+                                );
+                            }
+                            let _ = relay_tx.send(Ok(stream));
                         }
                         Err(error) => {
                             let _ = worker_listener
@@ -1288,6 +1313,46 @@ fn commit_local_connect(
     }
 }
 
+/// Report a committed relay connect to the notifying task.
+///
+/// The registry lock is held across the reply so a dispatcher thread cannot
+/// observe the reply as delivered while the socket still records it as
+/// unreported: once the workload sees success, a further `connect` on the
+/// socket is a genuine repeat and reports `EISCONN`. When the reply is not
+/// delivered (a signal restarted the syscall) the record is left for the
+/// restarted `connect` to consume.
+fn report_relay_connect(
+    registry: &Mutex<SocketRegistry>,
+    listener: &NotificationListener,
+    notification: Notification,
+    fd: RawFd,
+    socket_identity: SocketIdentity,
+) -> io::Result<()> {
+    let mut registry = lock(registry);
+    listener.respond_value(notification.id, 0)?;
+    if let Ok(entry) = registry.resolve_mut(notification.tid, fd)
+        && entry.identity() == socket_identity
+    {
+        entry.clear_unreported_connect();
+    }
+    Ok(())
+}
+
+/// Whether a `connect` is the kernel's restart of a notified `connect` whose
+/// relay the broker committed but could not report.
+///
+/// A task can block in only one syscall, so a new notification from the task
+/// that issued the committed connect, for the same socket and destination,
+/// means the original notification is gone. The broker's commit is that
+/// call's result. Any other repeat (another destination, another task, or a
+/// connect after the success was delivered) is a genuine second connect.
+fn restarted_relay_connect(entry: &mut SocketEntry, tid: u32, destination: SocketAddr) -> bool {
+    matches!(
+        entry.state(),
+        SocketState::Connected { original_peer } if *original_peer == destination
+    ) && entry.take_unreported_connect(tid)
+}
+
 /// Result for a `connect` on a socket the broker already connected, as the
 /// kernel would report it: `Some(0)` for success, `Some(errno)` for an error,
 /// `None` when the socket is not yet connected.
@@ -1345,12 +1410,20 @@ fn ensure_dns_source_bound(fd: RawFd, family: InetFamily) -> io::Result<SocketAd
     Ok(address)
 }
 
+/// Connect the workload's socket to a fresh loopback relay and accept it.
+///
+/// `validate` confirms the notification is still live. It runs under the
+/// registry lock immediately before the socket is connected, so a restarted
+/// `connect` either observes the unconnected socket (and the original
+/// notification is already invalid, so nothing is connected for it) or the
+/// committed connect together with its unreported marker.
 fn establish_relay(
     registry: &Mutex<SocketRegistry>,
     tid: u32,
     fd: RawFd,
     expected_socket: SocketIdentity,
     destination: SocketAddr,
+    validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<TcpStream> {
     let relay = TcpListener::bind(match destination {
         SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -1364,14 +1437,29 @@ fn establish_relay(
         if entry.identity() != expected_socket {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
+        validate()?;
         connect_exact(entry.retained_preconnect()?.as_raw_fd(), relay_address)?;
         let expected_peer = socket_local_addr(entry.retained_preconnect()?.as_raw_fd())?;
         entry.set_state(SocketState::Connected {
             original_peer: destination,
         });
+        entry.mark_connect_unreported(tid);
         entry.release_preconnect();
         expected_peer
     };
+    accept_relay(&relay, expected_peer).inspect_err(|_| {
+        // The relay failed after the commit and the caller reports the error;
+        // a restarted connect must not then report success.
+        let mut registry = lock(registry);
+        if let Ok(entry) = registry.resolve_mut(tid, fd)
+            && entry.identity() == expected_socket
+        {
+            entry.clear_unreported_connect();
+        }
+    })
+}
+
+fn accept_relay(relay: &TcpListener, expected_peer: SocketAddr) -> io::Result<TcpStream> {
     relay.set_nonblocking(true)?;
     let deadline = Instant::now() + RELAY_CONNECT_TIMEOUT;
     let stream = loop {
@@ -2382,6 +2470,7 @@ mod tests {
             original.as_raw_fd(),
             original_identity,
             "203.0.113.7:443".parse().unwrap(),
+            || Ok(()),
         )
         .expect_err("an approval for the old socket must not connect its replacement");
         assert_eq!(error.raw_os_error(), Some(libc::EBADF));
@@ -3071,6 +3160,284 @@ mod tests {
                 "{state:?} {kind:?} {destination}"
             );
         }
+    }
+
+    /// Destinations whose relay reply the test hook delays behind a signal.
+    static INTERRUPTED_RELAY_REPLIES: Mutex<Vec<SocketAddr>> = Mutex::new(Vec::new());
+
+    /// Test hook between the committed relay connect and its reply. For a
+    /// registered destination it signals the notifying task and waits until
+    /// the kernel has dropped the notification, which is the production race
+    /// (e.g. `SIGCHLD` from an exiting child) made deterministic.
+    pub(super) fn before_relay_reply(
+        listener: &NotificationListener,
+        notification: Notification,
+        destination: SocketAddr,
+    ) {
+        if !lock(&INTERRUPTED_RELAY_REPLIES).contains(&destination) {
+            return;
+        }
+        interrupt_task(notification.tid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while listener.validate_id(notification.id).is_ok() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    extern "C" fn ignore_signal(_: libc::c_int) {}
+
+    /// Deliver a handled, restartable signal to one task, as `SIGCHLD` with
+    /// an `SA_RESTART` handler does in Node.
+    fn interrupt_task(tid: u32) {
+        static HANDLER: std::sync::Once = std::sync::Once::new();
+        HANDLER.call_once(|| {
+            // SAFETY: an all-zero sigaction is a valid base; the handler is a
+            // no-op, so installing it for the test process is harmless.
+            let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
+            action.sa_sigaction = ignore_signal as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            // SAFETY: action is a live, initialized sigaction.
+            assert_eq!(
+                unsafe { libc::sigaction(libc::SIGURG, &raw const action, std::ptr::null_mut()) },
+                0
+            );
+        });
+        // SAFETY: tgkill names a thread of this process with a handled signal.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_tgkill,
+                libc::getpid(),
+                libc::pid_t::try_from(tid).unwrap(),
+                libc::SIGURG,
+            )
+        };
+        assert_eq!(sent, 0, "signal workload task");
+    }
+
+    fn gettid() -> u32 {
+        // SAFETY: gettid has no arguments and cannot fail.
+        u32::try_from(unsafe { libc::syscall(libc::SYS_gettid) }).unwrap()
+    }
+
+    fn committed_tcp_entry() -> (Mutex<SocketRegistry>, OwnedFd, SocketIdentity) {
+        let mut registry = SocketRegistry::new(1, 2).unwrap();
+        let socket = OwnedFd::from(
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap(),
+        );
+        let installed = rustix::io::fcntl_dupfd_cloexec(&socket, 3).unwrap();
+        let tentative = registry
+            .stage(
+                socket,
+                SocketMetadata {
+                    family: InetFamily::V4,
+                    kind: InetKind::Tcp,
+                    close_on_exec: true,
+                    nonblocking: false,
+                    creator_generation: 1,
+                },
+            )
+            .unwrap();
+        let identity = registry.commit(tentative).unwrap();
+        (Mutex::new(registry), installed, identity)
+    }
+
+    #[test]
+    fn restart_of_an_unreported_relay_connect_reports_its_success() {
+        let (registry, installed, identity) = committed_tcp_entry();
+        let tid = gettid();
+        let destination: SocketAddr = "203.0.113.7:443".parse().unwrap();
+        let _relay = establish_relay(
+            &registry,
+            tid,
+            installed.as_raw_fd(),
+            identity,
+            destination,
+            || Ok(()),
+        )
+        .expect("relay connect");
+        let mut registry = lock(&registry);
+        let entry = registry.resolve_mut(tid, installed.as_raw_fd()).unwrap();
+        // Another task or destination is a genuine second connect.
+        assert!(!restarted_relay_connect(entry, tid + 1, destination));
+        assert!(!restarted_relay_connect(
+            entry,
+            tid,
+            "203.0.113.8:443".parse().unwrap()
+        ));
+        // The issuing task's restart observes the committed success once.
+        assert!(restarted_relay_connect(entry, tid, destination));
+        assert!(!restarted_relay_connect(entry, tid, destination));
+        assert_eq!(
+            repeated_connect_outcome(entry.state(), InetKind::Tcp, destination),
+            Some(libc::EISCONN)
+        );
+    }
+
+    #[test]
+    fn connect_interrupted_before_relay_leaves_socket_unconnected() {
+        let (registry, installed, identity) = committed_tcp_entry();
+        let tid = gettid();
+        let destination: SocketAddr = "203.0.113.7:443".parse().unwrap();
+        let error = establish_relay(
+            &registry,
+            tid,
+            installed.as_raw_fd(),
+            identity,
+            destination,
+            || Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        )
+        .expect_err("a dropped notification must not connect the socket");
+        assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+        let mut registry = lock(&registry);
+        let entry = registry.resolve_mut(tid, installed.as_raw_fd()).unwrap();
+        assert_eq!(entry.state(), &SocketState::Created);
+        assert!(!restarted_relay_connect(entry, tid, destination));
+        assert_eq!(
+            repeated_connect_outcome(entry.state(), InetKind::Tcp, destination),
+            None
+        );
+        assert_eq!(socket_local_addr(installed.as_raw_fd()).unwrap().port(), 0);
+    }
+
+    /// The production failure: a signal lands after the broker connected the
+    /// workload's socket to the relay but before the reply, the kernel
+    /// restarts `connect`, and the restart must succeed on the same relay
+    /// rather than fail with `EISCONN`.
+    #[test]
+    fn signal_restarted_external_connect_succeeds_on_the_committed_relay() {
+        let destination: SocketAddr = "203.0.113.71:443".parse().unwrap();
+        lock(&INTERRUPTED_RELAY_REPLIES).push(destination);
+        let (launcher, listener) =
+            crate::linux::workload_launcher::start().expect("start workload launcher");
+        let broker = NetworkBroker::start_for_test(listener).expect("start network broker");
+        let client = std::thread::spawn(move || {
+            launcher
+                .execute(move || -> io::Result<()> {
+                    // std's TcpStream::connect maps EISCONN to success; issue
+                    // the raw syscall as Node/libuv does.
+                    let socket =
+                        socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+                    socket.connect(&destination.into())?;
+                    let mut stream = TcpStream::from(socket);
+                    stream.write_all(b"request")?;
+                    let mut response = [0_u8; 8];
+                    stream.read_exact(&mut response)?;
+                    if &response != b"response" {
+                        return Err(io::Error::other("relay returned wrong response"));
+                    }
+                    Ok(())
+                })
+                .expect("launcher result")
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let pending = runtime.block_on(broker.accept()).expect("pending TCP open");
+        let mut relay = runtime
+            .block_on(pending.complete(TcpOpenDecision::RelayReady))
+            .expect("the committed relay survives the interrupted reply")
+            .expect("authorized relay stream");
+        let mut request = [0_u8; 7];
+        relay
+            .read_exact(&mut request)
+            .expect("read relayed request");
+        assert_eq!(&request, b"request");
+        relay.write_all(b"response").expect("write relay response");
+        client
+            .join()
+            .expect("join client")
+            .expect("restarted connect uses the committed relay");
+        // The restart was answered from the commit, not mediated again.
+        assert!(
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_millis(200), broker.accept()).await
+                })
+                .is_err()
+        );
+    }
+
+    /// A signal while the connect still waits for the policy decision drops
+    /// the notification before anything is connected; the restart is a fresh
+    /// open and the abandoned decision connects nothing.
+    #[test]
+    fn signal_before_relay_restarts_as_a_fresh_open() {
+        let destination: SocketAddr = "203.0.113.72:443".parse().unwrap();
+        let (launcher, listener) =
+            crate::linux::workload_launcher::start().expect("start workload launcher");
+        let broker = NetworkBroker::start_for_test(listener).expect("start network broker");
+        let (tid_tx, tid_rx) = std::sync::mpsc::sync_channel(1);
+        let client = std::thread::spawn(move || {
+            launcher
+                .execute(move || -> io::Result<()> {
+                    tid_tx.send(gettid()).unwrap();
+                    let mut stream = TcpStream::connect(destination)?;
+                    let mut response = [0_u8; 8];
+                    stream.read_exact(&mut response)?;
+                    if &response != b"response" {
+                        return Err(io::Error::other("relay returned wrong response"));
+                    }
+                    Ok(())
+                })
+                .expect("launcher result")
+        });
+        let tid = tid_rx.recv().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let first = runtime.block_on(broker.accept()).expect("first open");
+        interrupt_task(tid);
+        let second = runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), broker.accept()).await })
+            .expect("restarted connect is mediated again")
+            .expect("second open");
+        assert_eq!(second.destination, destination);
+        assert_eq!(first.socket.socket_cookie, second.socket.socket_cookie);
+        runtime
+            .block_on(first.complete(TcpOpenDecision::RelayReady))
+            .expect_err("the dropped notification must not be connected");
+        let mut relay = runtime
+            .block_on(second.complete(TcpOpenDecision::RelayReady))
+            .expect("complete relay")
+            .expect("authorized relay stream");
+        relay.write_all(b"response").expect("write relay response");
+        client.join().expect("join client").expect("client relay");
+    }
+
+    #[test]
+    fn second_connect_on_a_relayed_socket_reports_eisconn() {
+        let destination: SocketAddr = "203.0.113.73:443".parse().unwrap();
+        let (launcher, listener) =
+            crate::linux::workload_launcher::start().expect("start workload launcher");
+        let broker = NetworkBroker::start_for_test(listener).expect("start network broker");
+        let client = std::thread::spawn(move || {
+            launcher
+                .execute(move || -> io::Result<Option<i32>> {
+                    let socket =
+                        socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+                    socket.connect(&destination.into())?;
+                    Ok(socket
+                        .connect(&destination.into())
+                        .err()
+                        .and_then(|error| error.raw_os_error()))
+                })
+                .expect("launcher result")
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let pending = runtime.block_on(broker.accept()).expect("pending TCP open");
+        let _relay = runtime
+            .block_on(pending.complete(TcpOpenDecision::RelayReady))
+            .expect("complete relay")
+            .expect("authorized relay stream");
+        assert_eq!(
+            client.join().expect("join client").expect("first connect"),
+            Some(libc::EISCONN)
+        );
     }
 
     #[test]
