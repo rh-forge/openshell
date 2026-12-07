@@ -1607,7 +1607,7 @@ pub async fn run_sandbox_instance(
                             {
                                 warn!(
                                     error = %error_chain(&e),
-                                    "Failed to flush denial summaries to gateway"
+                                    "Failed to flush denial analysis to gateway"
                                 );
                             }
                         }
@@ -2194,17 +2194,54 @@ async fn flush_proposals_to_gateway(
         "Flushed denial analysis to gateway"
     );
 
-    client
-        .submit_policy_analysis(
-            sandbox_name,
-            proto_summaries,
-            proposals,
-            Vec::new(),
-            "mechanistic",
-        )
-        .await
-        .wrap_err("SubmitPolicyAnalysis (denial summaries)")?;
+    submit_denial_analysis(proto_summaries, proposals, |summaries, proposals| {
+        let client = &client;
+        async move {
+            client
+                .submit_policy_analysis(
+                    sandbox_name,
+                    summaries,
+                    proposals,
+                    Vec::new(),
+                    "mechanistic",
+                )
+                .await
+                .map(drop)
+        }
+    })
+    .await
+}
 
+/// Submit denial summaries and the mechanistic proposals derived from them as
+/// two `SubmitPolicyAnalysis` calls: summaries first, then proposals.
+///
+/// Summaries are telemetry; proposals ask the gateway to change policy. A
+/// gateway may refuse sandbox-authored proposals (for example a governance
+/// interceptor that only allows signed, admin-authored policy) while still
+/// accepting summaries. Sending both in one request let that refusal drop the
+/// summaries as well.
+async fn submit_denial_analysis<F, Fut>(
+    summaries: Vec<openshell_core::proto::DenialSummary>,
+    proposals: Vec<openshell_core::proto::PolicyChunk>,
+    mut submit: F,
+) -> Result<()>
+where
+    F: FnMut(
+        Vec<openshell_core::proto::DenialSummary>,
+        Vec<openshell_core::proto::PolicyChunk>,
+    ) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    if !summaries.is_empty() {
+        submit(summaries, Vec::new())
+            .await
+            .wrap_err("SubmitPolicyAnalysis (denial summaries)")?;
+    }
+    if !proposals.is_empty() {
+        submit(Vec::new(), proposals)
+            .await
+            .wrap_err("SubmitPolicyAnalysis (mechanistic proposals)")?;
+    }
     Ok(())
 }
 
@@ -8270,6 +8307,70 @@ mod legacy_startup_regression_tests;
 #[cfg(test)]
 mod flush_error_tests {
     use super::*;
+    use openshell_core::proto::{DenialSummary, PolicyChunk};
+    use std::sync::Mutex;
+
+    /// Mirrors a gateway whose governance blocks sandbox-authored proposals:
+    /// any request carrying proposed chunks is denied.
+    #[tokio::test]
+    async fn blocked_proposals_do_not_drop_denial_summaries() {
+        let accepted: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+        let summary = DenialSummary {
+            host: "example.com".to_string(),
+            port: 443,
+            count: 1,
+            ..Default::default()
+        };
+        let chunk = PolicyChunk {
+            rule_name: "allow_example_com_443".to_string(),
+            ..Default::default()
+        };
+
+        let result = submit_denial_analysis(vec![summary], vec![chunk], |summaries, proposals| {
+            let accepted = &accepted;
+            async move {
+                if !proposals.is_empty() {
+                    return Err(openshell_core::grpc_client::status_report(
+                        tonic::Status::permission_denied(
+                            "sandbox-authored policy proposals are blocked by provider profile governance",
+                        ),
+                    ));
+                }
+                accepted
+                    .lock()
+                    .unwrap()
+                    .push((summaries.len(), proposals.len()));
+                Ok(())
+            }
+        })
+        .await;
+
+        assert_eq!(*accepted.lock().unwrap(), vec![(1, 0)]);
+        assert_eq!(
+            error_chain(&result.unwrap_err()),
+            "SubmitPolicyAnalysis (mechanistic proposals): gRPC PermissionDenied: \
+             sandbox-authored policy proposals are blocked by provider profile governance"
+        );
+    }
+
+    #[tokio::test]
+    async fn summaries_and_proposals_are_sent_in_separate_requests() {
+        let calls: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+        let result = submit_denial_analysis(
+            vec![DenialSummary::default(), DenialSummary::default()],
+            vec![PolicyChunk::default()],
+            |summaries, proposals| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((summaries.len(), proposals.len()));
+                async { Ok(()) }
+            },
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![(2, 0), (0, 1)]);
+    }
 
     #[test]
     fn flush_errors_keep_the_grpc_status_code_and_message() {
