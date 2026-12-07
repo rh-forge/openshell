@@ -67,9 +67,11 @@ where
             // Fallback: format non-OCSF events with basic format
             let level = meta.level();
             let target = meta.target();
-            // Extract message from the event fields
-            let mut message = String::new();
-            event.record(&mut MessageVisitor(&mut message));
+            // The message, then every other event field as `name=value`, so a
+            // `warn!(%error, "...")` keeps its error in the rendered line.
+            let mut visitor = FieldsVisitor::default();
+            event.record(&mut visitor);
+            let message = visitor.render();
             if let Ok(mut w) = self.writer.lock() {
                 let _ = write_record(&mut *w, format!("{ts} {level} {target}: {message}"));
             }
@@ -87,19 +89,43 @@ fn write_record(writer: &mut impl Write, mut line: String) -> std::io::Result<()
     writer.write_all(line.as_bytes())
 }
 
-/// Simple visitor that extracts the message field from tracing events.
-struct MessageVisitor<'a>(&'a mut String);
+/// Collects the message and every other field of a tracing event.
+#[derive(Default)]
+struct FieldsVisitor {
+    message: String,
+    fields: Vec<(&'static str, String)>,
+}
 
-impl tracing::field::Visit for MessageVisitor<'_> {
+impl FieldsVisitor {
+    /// `message field=value field=value`; fields alone when there is no message.
+    fn render(self) -> String {
+        let mut line = self.message;
+        for (name, value) in self.fields {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(name);
+            line.push('=');
+            line.push_str(&value);
+        }
+        line
+    }
+}
+
+impl tracing::field::Visit for FieldsVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         if field.name() == "message" {
-            *self.0 = format!("{value:?}");
+            self.message = format!("{value:?}");
+        } else {
+            self.fields.push((field.name(), format!("{value:?}")));
         }
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         if field.name() == "message" {
-            *self.0 = value.to_string();
+            self.message = value.to_string();
+        } else {
+            self.fields.push((field.name(), format!("{value:?}")));
         }
     }
 }
@@ -161,5 +187,30 @@ mod tests {
             line.contains("test message"),
             "Expected message, got: {line}"
         );
+    }
+
+    #[test]
+    fn test_non_ocsf_fallback_keeps_event_fields() {
+        use std::sync::Arc;
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer = SyncWriter(buffer.clone());
+        let layer = OcsfShorthandLayer::new(writer).with_non_ocsf(true);
+
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let _guard = subscriber.set_default();
+
+        let error = "read control frame: deadline has elapsed";
+        tracing::warn!(%error, attempt = 2, "Boundary gRPC exchange failed");
+
+        let output = buffer.lock().unwrap();
+        let line = String::from_utf8_lossy(&output);
+        assert!(
+            line.contains("Boundary gRPC exchange failed error=read control frame: deadline has elapsed attempt=2"),
+            "Expected the message followed by its fields, got: {line}"
+        );
+        assert_eq!(line.matches('\n').count(), 1, "one physical line: {line}");
     }
 }
