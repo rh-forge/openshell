@@ -1349,7 +1349,7 @@ fn build_base_spec(
         // container from it. The sandbox runtime image exposes the binary at
         // /openshell-sandbox, so it appears at /opt/openshell/bin/openshell-sandbox.
         image_volumes,
-        hostname: format!("sandbox-{}", sandbox.name),
+        hostname: config.container_hostname(&sandbox.name),
         // This is the runtime's cwd, not the agent's: Podman must not create
         // or enter the image workspace before OpenShell validates it as the
         // final identity. Agent commands receive that path via --workdir.

@@ -12,6 +12,8 @@ pub const DEFAULT_NETWORK_NAME: &str = "openshell";
 pub const MACOS_PODMAN_MACHINE_HOST_GATEWAY_IP: &str = "192.168.127.254";
 /// Default Podman stop timeout in seconds (SIGTERM → SIGKILL).
 pub const DEFAULT_PODMAN_STOP_TIMEOUT_SECS: u32 = 45;
+/// Longest accepted `sandbox_hostname` (Linux `HOST_NAME_MAX`).
+pub const MAX_SANDBOX_HOSTNAME_LEN: usize = 64;
 
 /// Translate the shared pull-policy vocabulary to the Podman libpod API.
 #[must_use]
@@ -76,6 +78,14 @@ pub struct PodmanComputeConfig {
     /// The driver extracts the binary from this image into a verified host
     /// cache and mounts it read-only into each sandbox container.
     pub sandbox_runtime_image: String,
+    /// Hostname given to sandbox containers (workload and supervisor).
+    ///
+    /// Unset keeps the per-sandbox default `sandbox-<name>`. Set it when the
+    /// sandbox should report the same hostname as the host it runs on, for
+    /// example a dedicated VM. Must be an RFC 1123 hostname of at most 64
+    /// characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_hostname: Option<String>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
     /// Host path to the CA certificate for sandbox-to-gateway TLS.
@@ -279,6 +289,7 @@ impl PodmanComputeConfig {
             .validate()
             .map_err(crate::client::PodmanApiError::InvalidInput)?;
         self.validate_app_armor_profile()?;
+        self.validate_sandbox_hostname()?;
         if let Some(socket) = self.provider_spiffe_workload_api_socket.as_deref() {
             let raw = socket.to_str().ok_or_else(|| {
                 crate::client::PodmanApiError::InvalidInput(
@@ -294,6 +305,54 @@ impl PodmanComputeConfig {
         }
         self.canonicalize_userns()?;
         self.validate_userns_mappings()
+    }
+
+    /// Validate the optional `sandbox_hostname` override as an RFC 1123
+    /// hostname: at most 64 characters, dot-separated labels of 1-63 ASCII
+    /// letters, digits or hyphens that neither start nor end with a hyphen.
+    pub fn validate_sandbox_hostname(&self) -> Result<(), crate::client::PodmanApiError> {
+        let Some(hostname) = self.sandbox_hostname.as_deref() else {
+            return Ok(());
+        };
+        let invalid = |reason: &str| {
+            Err(crate::client::PodmanApiError::InvalidInput(format!(
+                "invalid sandbox_hostname '{hostname}': {reason}; expected an RFC 1123 \
+                 hostname of at most {MAX_SANDBOX_HOSTNAME_LEN} characters"
+            )))
+        };
+        if hostname.is_empty() {
+            return invalid("must not be empty");
+        }
+        if hostname.len() > MAX_SANDBOX_HOSTNAME_LEN {
+            return invalid(&format!("{} characters is too long", hostname.len()));
+        }
+        for label in hostname.split('.') {
+            if label.is_empty() {
+                return invalid("labels must not be empty");
+            }
+            if label.len() > 63 {
+                return invalid("labels must be at most 63 characters");
+            }
+            if !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return invalid("only ASCII letters, digits, '-' and '.' are allowed");
+            }
+            if label.starts_with('-') || label.ends_with('-') {
+                return invalid("labels must not start or end with '-'");
+            }
+        }
+        Ok(())
+    }
+
+    /// Hostname for the containers of `sandbox_name`: the configured
+    /// override, or `sandbox-<name>`.
+    #[must_use]
+    pub fn container_hostname(&self, sandbox_name: &str) -> String {
+        self.sandbox_hostname
+            .clone()
+            .unwrap_or_else(|| format!("sandbox-{sandbox_name}"))
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -570,6 +629,7 @@ impl Default for PodmanComputeConfig {
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
             sandbox_runtime_image: openshell_core::config::default_sandbox_runtime_image(),
+            sandbox_hostname: None,
             supervisor_image: openshell_core::config::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -608,6 +668,7 @@ impl std::fmt::Debug for PodmanComputeConfig {
             .field("host_gateway_ip", &self.host_gateway_ip)
             .field("stop_timeout_secs", &self.stop_timeout_secs)
             .field("sandbox_runtime_image", &self.sandbox_runtime_image)
+            .field("sandbox_hostname", &self.sandbox_hostname)
             .field("supervisor_image", &self.supervisor_image)
             .field("guest_tls_ca", &self.guest_tls_ca)
             .field("guest_tls_cert", &self.guest_tls_cert)
@@ -652,6 +713,58 @@ mod tests {
             (ImagePullPolicy::Newer, "newer"),
         ] {
             assert_eq!(podman_image_pull_policy(policy), expected);
+        }
+    }
+
+    #[test]
+    fn sandbox_hostname_defaults_to_per_sandbox_name() {
+        let cfg: PodmanComputeConfig = serde_json::from_value(serde_json::json!({}))
+            .expect("default Podman config should deserialize");
+        assert_eq!(cfg.sandbox_hostname, None);
+        assert!(cfg.validate_sandbox_hostname().is_ok());
+        assert_eq!(cfg.container_hostname("demo"), "sandbox-demo");
+    }
+
+    #[test]
+    fn sandbox_hostname_override_is_used_for_containers() {
+        let cfg: PodmanComputeConfig = serde_json::from_value(serde_json::json!({
+            "sandbox_hostname": "forge-sandbox.forge-alice"
+        }))
+        .expect("sandbox_hostname should deserialize");
+        assert!(cfg.validate_sandbox_hostname().is_ok());
+        assert_eq!(cfg.container_hostname("demo"), "forge-sandbox.forge-alice");
+
+        let longest = format!("{}.{}", "a".repeat(31), "b".repeat(32));
+        assert_eq!(longest.len(), MAX_SANDBOX_HOSTNAME_LEN);
+        let mut cfg = PodmanComputeConfig {
+            sandbox_hostname: Some(longest),
+            ..PodmanComputeConfig::default()
+        };
+        assert!(cfg.validate_configuration().is_ok());
+    }
+
+    #[test]
+    fn sandbox_hostname_rejects_invalid_values() {
+        for bad in [
+            String::new(),
+            "-leading".to_string(),
+            "trailing-".to_string(),
+            "under_score".to_string(),
+            "two..dots".to_string(),
+            ".leading-dot".to_string(),
+            "space here".to_string(),
+            "a".repeat(64),
+            format!("{}.{}", "a".repeat(32), "b".repeat(32)),
+        ] {
+            let mut cfg = PodmanComputeConfig {
+                sandbox_hostname: Some(bad.clone()),
+                ..PodmanComputeConfig::default()
+            };
+            let err = cfg.validate_configuration().unwrap_err().to_string();
+            assert!(
+                err.contains("invalid sandbox_hostname") && err.contains("RFC 1123"),
+                "{bad:?}: {err}"
+            );
         }
     }
 

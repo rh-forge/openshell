@@ -114,6 +114,10 @@ struct Args {
     #[arg(long, env = openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)]
     sandbox_runtime_image: Option<String>,
 
+    /// Hostname for sandbox containers. Unset uses `sandbox-<name>`.
+    #[arg(long, env = "OPENSHELL_SANDBOX_HOSTNAME")]
+    sandbox_hostname: Option<String>,
+
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
     supervisor_image: Option<String>,
@@ -255,6 +259,7 @@ async fn main() -> Result<()> {
             sandbox_runtime_image: args
                 .sandbox_runtime_image
                 .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image),
+            sandbox_hostname: args.sandbox_hostname,
             supervisor_image: args
                 .supervisor_image
                 .unwrap_or_else(openshell_core::config::default_supervisor_image),

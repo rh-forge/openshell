@@ -1994,6 +1994,9 @@ stop_timeout_secs       = 45
 # sandbox_runtime_image = "quay.io/ai-openshell/sandbox:<version>"
 # Dynamically linked supervisor runtime. Defaults to the gateway version.
 # supervisor_image      = "quay.io/ai-openshell/supervisor:<version>"
+# Hostname for sandbox containers. Omit for sandbox-<name>. Must be an RFC 1123
+# hostname of at most 64 characters.
+# sandbox_hostname      = "sandbox-host.example"
 # Unsafe operator override. Host bind mounts, including Podman local-driver
 # bind-backed volumes, expose gateway-host paths inside sandboxes and can
 # negate OpenShell isolation and filesystem controls.

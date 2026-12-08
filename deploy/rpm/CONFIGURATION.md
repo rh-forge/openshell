@@ -232,6 +232,7 @@ overrides that persist across package upgrades.
 | `compute_driver` | `"podman"` (RPM default) | When unset, the gateway auto-detects Kubernetes, then Podman, then Docker. The RPM default pins to Podman; legacy `compute_drivers` lists are rejected. |
 | `[openshell.drivers.podman].default_image` | `nvcr.io/nvidia/base/ubuntu:24.04` | Default sandbox image. |
 | `[openshell.drivers.podman].sandbox_runtime_image` | `quay.io/ai-openshell/sandbox:latest` | Trusted sandbox runtime image. `OPENSHELL_SANDBOX_RUNTIME_IMAGE` overrides this field. |
+| `[openshell.drivers.podman].sandbox_hostname` | `sandbox-<name>` | Hostname for sandbox containers; an RFC 1123 hostname of at most 64 characters. `OPENSHELL_SANDBOX_HOSTNAME` sets it for the standalone driver. |
 | `[openshell.drivers.podman].supervisor_image` | `quay.io/ai-openshell/supervisor:latest` | Trusted supervisor image. `OPENSHELL_SUPERVISOR_IMAGE` overrides this field. |
 | `[openshell.gateway].guest_tls_ca` | auto-generated path | Gateway CA injected into the selected local driver for supervisor-to-gateway TLS. Sandbox identity uses a bearer token. |
 | `[openshell.gateway.tls]` paths | auto-generated paths | Server TLS certificate, key, and client CA. |
