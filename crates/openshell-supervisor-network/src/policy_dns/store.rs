@@ -309,6 +309,8 @@ impl ResolvedEndpointStore {
     }
 
     /// Recover refresh identity without authorizing expired upstream addresses.
+    /// A record from an older policy generation qualifies: the refresh must
+    /// reproduce its synthetic address under the current generation.
     pub(super) fn expired_for_connect(
         &self,
         address: IpAddr,
@@ -324,7 +326,7 @@ impl ResolvedEndpointStore {
             .get(&address)
             .or_else(|| state.expired_allocations.get(&address))
             .ok_or(MappingLookupError::Missing)?;
-        if record.policy_generation != generation {
+        if record.policy_generation > generation {
             return Err(MappingLookupError::StalePolicy);
         }
         if record.is_observation() {

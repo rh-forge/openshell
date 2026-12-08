@@ -10091,12 +10091,13 @@ process:
             );
         }
 
-        // A policy reload starts a new generation; the old IPv6 mapping is
-        // stale and no longer authorizes a connection.
+        // A policy reload that removes the endpoint starts a new generation;
+        // the old IPv6 mapping cannot be refreshed and no longer authorizes a
+        // connection.
         engine
             .reload(
                 include_str!("../data/sandbox-policy.rego"),
-                MEDIATED_IPV6_POLICY,
+                &MEDIATED_IPV6_POLICY.replace("      - host: v6.example\n        port: 443\n", ""),
             )
             .unwrap();
         assert_denied(
